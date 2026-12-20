@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">cafebioty</string>
+    <string name="title_activity_main">cafebioty</string>
+    <string name="package_name">com.cafebeauty.app</string>
+    <string name="custom_url_scheme">com.cafebeauty.app</string>
+</resources>
