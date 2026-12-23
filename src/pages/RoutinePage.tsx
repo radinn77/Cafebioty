@@ -32,6 +32,7 @@ import { AuthGateCard } from '../components/Layout';
 import { AddToRoutineModal } from '../components/AddToRoutineModal';
 import { NextRoutineAlarmCard } from '../components/NextRoutineAlarmCard';
 import { LiveCartControl } from '../components/LiveCartControl';
+import { RoutineOptimizerPanel, SmartRefillPanel } from '../components/SmartBeautyWidgets';
 import { useOnlineStatus } from '../hooks/usePWA';
 
 interface RoutineStepRow {
@@ -1538,6 +1539,10 @@ export const RoutinePage: React.FC = () => {
           </div>
         </div>
       )}
+      <div className="space-y-4 pt-2">
+        <SmartRefillPanel />
+        <RoutineOptimizerPanel />
+      </div>
       <AddToRoutineModal open={addOpen} onClose={() => setAddOpen(false)} />
     </div>
   );

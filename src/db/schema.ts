@@ -113,6 +113,7 @@ export const savedAddresses = pgTable(
     fullName: text('full_name').notNull(),
     phone: text('phone').notNull(),
     address: text('address').notNull(),
+    province: text('province').default('').notNull(),
     city: text('city').notNull(),
     postalCode: text('postal_code').notNull(),
     isDefault: boolean('is_default').default(false).notNull(),
@@ -219,9 +220,14 @@ export const products = pgTable(
     contraindicatedFlags: jsonb('contraindicated_flags').$type<string[]>().default([]).notNull(),
     priceUsd: integer('price_usd').notNull(),
     priceIrr: integer('price_irr').notNull(),
+    purchaseCostIrr: integer('purchase_cost_irr').default(0).notNull(),
     discountPercent: integer('discount_percent').default(0).notNull(),
     variants: jsonb('variants').$type<ProductVariant[]>().notNull(),
     stock: integer('stock').default(25).notNull(),
+    lowStockThreshold: integer('low_stock_threshold').default(5).notNull(),
+    weightGrams: integer('weight_grams').default(150).notNull(),
+    volumeMl: integer('volume_ml').default(50).notNull(),
+    disablePurchaseOutOfStock: boolean('disable_purchase_out_of_stock').default(true).notNull(),
     isAvailable: boolean('is_available').default(true).notNull(),
     status: text('status').default('active').notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -416,6 +422,11 @@ export const orders = pgTable(
     subtotalIrr: integer('subtotal_irr').default(0).notNull(),
     discountIrr: integer('discount_irr').default(0).notNull(),
     shippingFeeIrr: integer('shipping_fee_irr').default(0).notNull(),
+    actualShippingCostIrr: integer('actual_shipping_cost_irr').default(0).notNull(),
+    packagingCostIrr: integer('packaging_cost_irr').default(0).notNull(),
+    totalWeightGrams: integer('total_weight_grams').default(0).notNull(),
+    shippingMethod: text('shipping_method').default('pishtaz').notNull(),
+    province: text('province').default('').notNull(),
     totalIrr: integer('total_irr').default(0).notNull(),
     promoCode: text('promo_code'),
     freeShippingApplied: boolean('free_shipping_applied').default(false).notNull(),
@@ -425,13 +436,21 @@ export const orders = pgTable(
     zarinpalAuthority: text('zarinpal_authority'),
     zarinpalRefId: text('zarinpal_ref_id'),
     status: text('status').default('confirmed').notNull(),
+    adminNote: text('admin_note').default('').notNull(),
+    stockRestored: boolean('stock_restored').default(false).notNull(),
+    carrierProvider: text('carrier_provider').default('iran_post').notNull(),
+    carrierTrackingCode: text('carrier_tracking_code'),
+    carrierStatus: text('carrier_status').default('not_submitted').notNull(),
+    carrierLastSyncedAt: timestamp('carrier_last_synced_at'),
     shippingDetails: jsonb('shipping_details')
       .$type<{
         fullName: string;
         phone: string;
         address: string;
+        province?: string;
         city: string;
         postalCode: string;
+        shippingMethod?: string;
         trackingCode?: string;
         stageTimestamps?: Record<string, string>;
       }>()
@@ -679,3 +698,235 @@ export const routineStepsRelations = relations(routineSteps, ({ one }) => ({
     references: [products.id],
   }),
 }));
+
+export const orderStatusHistory = pgTable(
+  'order_status_history',
+  {
+    id: serial('id').primaryKey(),
+    orderId: integer('order_id')
+      .references(() => orders.id, { onDelete: 'cascade' })
+      .notNull(),
+    fromStatus: text('from_status').notNull(),
+    toStatus: text('to_status').notNull(),
+    changedByUserId: integer('changed_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    actorRole: text('actor_role').default('system').notNull(),
+    note: text('note').default('').notNull(),
+    smsTriggered: boolean('sms_triggered').default(false).notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('idx_order_history_order_created').on(table.orderId, table.createdAt)]
+);
+
+export const orderFinancialSnapshots = pgTable(
+  'order_financial_snapshots',
+  {
+    id: serial('id').primaryKey(),
+    orderId: integer('order_id')
+      .references(() => orders.id, { onDelete: 'cascade' })
+      .notNull(),
+    productId: integer('product_id').references(() => products.id, { onDelete: 'set null' }),
+    productNameFa: text('product_name_fa').notNull(),
+    productNameEn: text('product_name_en').notNull(),
+    category: text('category').default('general').notNull(),
+    quantity: integer('quantity').notNull(),
+    unitCostIrr: integer('unit_cost_irr').default(0).notNull(),
+    unitSaleIrr: integer('unit_sale_irr').default(0).notNull(),
+    unitDiscountIrr: integer('unit_discount_irr').default(0).notNull(),
+    lineRevenueIrr: integer('line_revenue_irr').default(0).notNull(),
+    lineCostIrr: integer('line_cost_irr').default(0).notNull(),
+    lineGrossProfitIrr: integer('line_gross_profit_irr').default(0).notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_order_fin_order').on(table.orderId),
+    index('idx_order_fin_product').on(table.productId),
+    index('idx_order_fin_created').on(table.createdAt),
+  ]
+);
+
+export const inventoryMovements = pgTable(
+  'inventory_movements',
+  {
+    id: serial('id').primaryKey(),
+    productId: integer('product_id')
+      .references(() => products.id, { onDelete: 'cascade' })
+      .notNull(),
+    orderId: integer('order_id').references(() => orders.id, { onDelete: 'set null' }),
+    movementType: text('movement_type').notNull(),
+    delta: integer('delta').notNull(),
+    stockBefore: integer('stock_before').notNull(),
+    stockAfter: integer('stock_after').notNull(),
+    reason: text('reason').default('').notNull(),
+    actorUserId: integer('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_inv_mov_product_created').on(table.productId, table.createdAt),
+    index('idx_inv_mov_order').on(table.orderId),
+  ]
+);
+
+export const shippingRules = pgTable(
+  'shipping_rules',
+  {
+    id: serial('id').primaryKey(),
+    nameFa: text('name_fa').notNull(),
+    nameEn: text('name_en').notNull(),
+    methodCode: text('method_code').default('pishtaz').notNull(),
+    province: text('province').default('').notNull(),
+    city: text('city').default('').notNull(),
+    baseFeeIrr: integer('base_fee_irr').default(65000).notNull(),
+    perKgFeeIrr: integer('per_kg_fee_irr').default(25000).notNull(),
+    freeThresholdIrr: integer('free_threshold_irr').default(0).notNull(),
+    estimatedDaysFa: text('estimated_days_fa').default('۲ تا ۴ روز کاری').notNull(),
+    estimatedDaysEn: text('estimated_days_en').default('2-4 business days').notNull(),
+    isActive: boolean('is_active').default(true).notNull(),
+    isDefault: boolean('is_default').default(false).notNull(),
+    sortOrder: integer('sort_order').default(0).notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('idx_shipping_rules_method_active').on(table.methodCode, table.isActive)]
+);
+
+export interface StoreOperationalSettings {
+  adminSmsEnabled: boolean;
+  adminSmsPhone: string;
+  defaultPackagingCostIrr: number;
+  defaultActualShippingShareIrr: number;
+  activeShippingMethods: string[];
+  postalCarrierDefault: 'iran_post' | 'tipax' | 'manual';
+  autoRestoreStockOnCancel: boolean;
+  autoRestoreStockOnReturn: boolean;
+}
+
+export const storeSettings = pgTable('store_settings', {
+  id: serial('id').primaryKey(),
+  key: text('key').notNull().unique(),
+  config: jsonb('config').$type<StoreOperationalSettings>().notNull(),
+  updatedByUserId: integer('updated_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const smsDeliveryLogs = pgTable(
+  'sms_delivery_logs',
+  {
+    id: serial('id').primaryKey(),
+    dedupeKey: text('dedupe_key').notNull().unique(),
+    orderId: integer('order_id').references(() => orders.id, { onDelete: 'cascade' }),
+    recipientRole: text('recipient_role').notNull(), // 'admin' | 'customer'
+    recipientPhone: text('recipient_phone').notNull(),
+    eventType: text('event_type').notNull(), // 'order_confirmed' | 'status_change' | 'tracking_code'
+    messageBody: text('message_body').notNull(),
+    status: text('status').default('pending').notNull(), // 'pending' | 'sent' | 'failed' | 'skipped'
+    attempts: integer('attempts').default(0).notNull(),
+    maxAttempts: integer('max_attempts').default(3).notNull(),
+    lastError: text('last_error'),
+    providerMessageId: text('provider_message_id'),
+    nextRetryAt: timestamp('next_retry_at'),
+    sentAt: timestamp('sent_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_sms_logs_order').on(table.orderId),
+    index('idx_sms_logs_status_retry').on(table.status, table.nextRetryAt),
+  ]
+);
+
+export const refillTrackers = pgTable(
+  'refill_trackers',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    productId: integer('product_id')
+      .references(() => products.id, { onDelete: 'cascade' })
+      .notNull(),
+    volumeMl: integer('volume_ml').default(50).notNull(),
+    firstUsedDate: text('first_used_date').notNull(),
+    usesPerDay: integer('uses_per_day').default(1).notNull(),
+    doseMlPerUse: text('dose_ml_per_use').default('1').notNull(),
+    notifyBeforeDays: integer('notify_before_days').default(7).notNull(),
+    isActive: boolean('is_active').default(true).notNull(),
+    lastNotifiedAt: timestamp('last_notified_at'),
+    notes: text('notes').default('').notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('idx_refill_user_product').on(table.userId, table.productId),
+    index('idx_refill_user_active').on(table.userId, table.isActive),
+  ]
+);
+
+export const accountingEntries = pgTable(
+  'accounting_entries',
+  {
+    id: serial('id').primaryKey(),
+    entryType: text('entry_type').notNull(), // 'expense' | 'income'
+    category: text('category').default('other').notNull(),
+    title: text('title').notNull(),
+    amountIrr: integer('amount_irr').notNull(),
+    entryDate: text('entry_date').notNull(), // YYYY-MM-DD
+    notes: text('notes').default('').notNull(),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_accounting_date').on(table.entryDate),
+    index('idx_accounting_type_date').on(table.entryType, table.entryDate),
+  ]
+);
+
+export const accountingIntegrationConfig = pgTable('accounting_integration_config', {
+  id: serial('id').primaryKey(),
+  key: text('key').notNull().unique(),
+  provider: text('provider').default('export_only').notNull(), // 'hesabfa' | 'holoo' | 'sepidar' | 'webhook' | 'export_only'
+  enabled: boolean('enabled').default(false).notNull(),
+  autoSyncOrders: boolean('auto_sync_orders').default(false).notNull(),
+  autoSyncEntries: boolean('auto_sync_entries').default(false).notNull(),
+  syncTriggerStatus: text('sync_trigger_status').default('confirmed').notNull(), // 'confirmed' | 'delivered'
+  invoicePrefix: text('invoice_prefix').default('CB').notNull(),
+  currencyUnit: text('currency_unit').default('toman').notNull(), // 'toman' | 'rial'
+  taxPercent: integer('tax_percent').default(0).notNull(),
+  defaultBankCode: text('default_bank_code').default('').notNull(),
+  defaultIncomeAccountCode: text('default_income_account_code').default('').notNull(),
+  defaultExpenseAccountCode: text('default_expense_account_code').default('').notNull(),
+  lastTestedAt: timestamp('last_tested_at'),
+  lastTestStatus: text('last_test_status'),
+  lastTestMessage: text('last_test_message'),
+  updatedByUserId: integer('updated_by_user_id').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const accountingSyncLogs = pgTable(
+  'accounting_sync_logs',
+  {
+    id: serial('id').primaryKey(),
+    provider: text('provider').notNull(),
+    entityType: text('entity_type').notNull(), // 'order' | 'entry' | 'test'
+    entityId: integer('entity_id'),
+    entityRef: text('entity_ref').default('').notNull(),
+    externalDocId: text('external_doc_id'),
+    status: text('status').notNull(), // 'synced' | 'requires_credentials' | 'failed' | 'pending'
+    httpStatus: integer('http_status'),
+    message: text('message').default('').notNull(),
+    payloadSummary: jsonb('payload_summary').$type<Record<string, unknown> | null>(),
+    attempts: integer('attempts').default(1).notNull(),
+    syncedByUserId: integer('synced_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_acc_sync_entity').on(table.entityType, table.entityId),
+    index('idx_acc_sync_created').on(table.createdAt),
+    index('idx_acc_sync_status').on(table.status),
+  ]
+);
+
+

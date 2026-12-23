@@ -464,7 +464,7 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       id: idx + 1,
       hour: ev.hour,
       minute: ev.minute,
-      title: language === 'fa' ? `Cafe Beauty · ${ev.titleFa}` : `Cafe Beauty · ${ev.titleEn}`,
+      title: language === 'fa' ? `cafebioty · ${ev.titleFa}` : `cafebioty · ${ev.titleEn}`,
       body: language === 'fa' ? ev.summaryFa : ev.summaryEn,
     }));
     syncNativeRoutineAlarms(entries, alarmEnabled);
@@ -600,7 +600,7 @@ export const AlarmProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setNotifPermission(status);
     if (status === 'granted') {
       await dispatchSkincareNotification({
-        title: language === 'fa' ? 'اعلان‌های Cafe Beauty فعال شد' : 'Cafe Beauty Alerts Enabled',
+        title: language === 'fa' ? 'اعلان‌های cafebioty فعال شد' : 'cafebioty Alerts Enabled',
         body:
           language === 'fa'
             ? 'در زمان هر نوبت روتین، آلارم و راهنمای مراحل برای شما ارسال می‌شود.'

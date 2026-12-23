@@ -34,6 +34,7 @@ import { LiveCartControl } from '../components/LiveCartControl';
 import { CountryFlag, getCountryMeta, normalizeCountryCode } from '../lib/countries';
 import { ImageLightboxModal } from '../components/ImageLightboxModal';
 import { ProductBlurBackdrop } from '../components/ProductBlurBackdrop';
+import { SmartProductFinderModal } from '../components/SmartBeautyWidgets';
 import { applyProductDiscount } from '../lib/pricing';
 import { acquireScrollLock } from '../lib/scrollLock';
 import {
@@ -157,6 +158,7 @@ export const ProductsPage: React.FC = () => {
   const [authPromptOpen, setAuthPromptOpen] = useState(false);
   const [compareIds, setCompareIds] = useState<number[]>([]);
   const [compareModalOpen, setCompareModalOpen] = useState(false);
+  const [smartFinderOpen, setSmartFinderOpen] = useState(false);
 
   const compareScrollRef = useRef<HTMLDivElement | null>(null);
   const compareSheetRef = useRef<HTMLDivElement | null>(null);
@@ -588,16 +590,26 @@ export const ProductsPage: React.FC = () => {
   return (
     <div className="space-y-5 w-full max-w-full overflow-x-hidden">
       <div className="space-y-3.5">
-        <div>
-          <h1 className="font-display text-3xl sm:text-4xl font-extrabold">
-            {(language === 'fa' ? filterConfig.storeTitleFa : filterConfig.storeTitleEn) ||
-              t.products.title}
-          </h1>
-          {(language === 'fa' ? filterConfig.storeSubtitleFa : filterConfig.storeSubtitleEn) && (
-            <p className="mt-0.5 text-xs text-[var(--text-muted)]">
-              {language === 'fa' ? filterConfig.storeSubtitleFa : filterConfig.storeSubtitleEn}
-            </p>
-          )}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h1 className="font-display text-3xl sm:text-4xl font-extrabold">
+              {(language === 'fa' ? filterConfig.storeTitleFa : filterConfig.storeTitleEn) ||
+                t.products.title}
+            </h1>
+            {(language === 'fa' ? filterConfig.storeSubtitleFa : filterConfig.storeSubtitleEn) && (
+              <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                {language === 'fa' ? filterConfig.storeSubtitleFa : filterConfig.storeSubtitleEn}
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setSmartFinderOpen(true)}
+            className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-full glass-panel border !border-[#E27396]/30 text-xs font-bold text-[#B83D68] hover:bg-[#FCEAF0]/60 cursor-pointer shrink-0"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>{language === 'fa' ? 'انتخابگر هوشمند' : 'Smart Finder'}</span>
+          </button>
         </div>
 
         {/* Optional Admin Promo / Announcement Banner */}
@@ -1833,6 +1845,7 @@ export const ProductsPage: React.FC = () => {
         subtitle={lightboxImage?.subtitle}
         onClose={() => setLightboxImage(null)}
       />
+      <SmartProductFinderModal open={smartFinderOpen} onClose={() => setSmartFinderOpen(false)} />
     </div>
   );
 };

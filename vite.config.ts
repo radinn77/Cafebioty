@@ -89,7 +89,7 @@ export default defineConfig(() => {
               urlPattern: /\/src\/assets\/images\/.*\.(?:jpg|jpeg|png|webp|avif)$/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'cafebeauty-product-images',
+                cacheName: 'cafebioty-product-images',
                 expiration: { maxEntries: 60, maxAgeSeconds: 60 * 60 * 24 * 365 },
                 cacheableResponse: { statuses: [0, 200] },
               },
@@ -98,7 +98,7 @@ export default defineConfig(() => {
               urlPattern: /\/api\/(products|science|storefront-config)/,
               handler: 'StaleWhileRevalidate',
               options: {
-                cacheName: 'cafebeauty-catalog-cache',
+                cacheName: 'cafebioty-catalog-cache',
                 expiration: { maxEntries: 30, maxAgeSeconds: 60 * 60 * 24 },
                 cacheableResponse: { statuses: [0, 200] },
               },

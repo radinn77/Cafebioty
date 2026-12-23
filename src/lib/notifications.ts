@@ -49,7 +49,7 @@ async function ensureAndroidAlarmChannel(): Promise<void> {
   try {
     await LocalNotifications.createChannel({
       id: ANDROID_CHANNEL_ID,
-      name: 'Cafe Beauty Routine Alarms',
+      name: 'cafebioty Routine Alarms',
       description: 'Daily skincare routine countdown alarms and step instructions',
       importance: 5,
       visibility: 1,

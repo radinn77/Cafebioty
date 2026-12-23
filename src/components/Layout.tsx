@@ -33,6 +33,7 @@ import { formatMoney, formatNumber } from '../i18n/translations';
 import { toDigitsOnly, toTelValue } from '../lib/digits';
 import { applyProductDiscount } from '../lib/pricing';
 import { computeBaseShippingFeeIrr, type PromoEvaluationResult } from '../lib/promo';
+import { IRAN_PROVINCES, SHIPPING_METHODS, type ShippingQuoteResult } from '../lib/orderWorkflow';
 import type { StorefrontConfigPayload } from '../lib/storefrontDefaults';
 import { ProductDetailModal } from './ProductDetailModal';
 import { BrandLogo } from './BrandLogo';
@@ -62,6 +63,7 @@ interface SavedAddressRow {
   fullName: string;
   phone: string;
   address: string;
+  province?: string;
   city: string;
   postalCode: string;
   isDefault: boolean;
@@ -606,9 +608,11 @@ const CartDrawer: React.FC = () => {
     fullName: '',
     phone: '',
     address: '',
+    province: '',
     city: '',
     postalCode: '',
   });
+  const [shippingMethod, setShippingMethod] = useState<string>('pishtaz');
   const [placedOrderNumber, setPlacedOrderNumber] = useState<string | null>(null);
 
   const { data: items = [] } = useQuery<CartRow[]>({
@@ -636,6 +640,7 @@ const CartDrawer: React.FC = () => {
         fullName: def.fullName,
         phone: def.phone,
         address: def.address,
+        province: def.province || '',
         city: def.city,
         postalCode: def.postalCode,
       });
@@ -733,6 +738,7 @@ const CartDrawer: React.FC = () => {
           paymentMethod,
           promoCode: appliedPromo?.code || promoCode.trim() || undefined,
           saveAddress,
+          shippingMethod,
           shippingDetails: shipping,
         }),
       }),
@@ -788,16 +794,36 @@ const CartDrawer: React.FC = () => {
   );
   const configuredShippingIrr = storefrontConfig?.filterConfig?.shippingFeeIrr ?? 65000;
   const freeThresholdIrr = storefrontConfig?.filterConfig?.freeShippingThresholdIrr ?? 0;
-  const baseShippingIrr = computeBaseShippingFeeIrr(
-    subtotalIrr,
-    configuredShippingIrr,
-    freeThresholdIrr
-  );
+
+  const { data: shippingQuoteData } = useQuery<{
+    selected: ShippingQuoteResult;
+    quotes: ShippingQuoteResult[];
+    totalWeightGrams: number;
+  }>({
+    queryKey: ['shipping-quote', shipping.province, shipping.city, shippingMethod, subtotalIrr, cartSignature],
+    queryFn: () =>
+      apiFetch('/api/shipping/quote', {
+        method: 'POST',
+        body: JSON.stringify({
+          province: shipping.province,
+          city: shipping.city,
+          methodCode: shippingMethod,
+          subtotalIrr,
+        }),
+      }),
+    enabled: Boolean(cartOpen && isAuthenticated && safeItems.length > 0),
+    staleTime: 10_000,
+  });
+
+  const baseShippingIrr = shippingQuoteData?.selected
+    ? shippingQuoteData.selected.finalShippingIrr
+    : computeBaseShippingFeeIrr(subtotalIrr, configuredShippingIrr, freeThresholdIrr);
   const discountIrr = appliedPromo?.valid ? appliedPromo.discountIrr : 0;
   const discountUsd = appliedPromo?.valid ? appliedPromo.discountUsd : 0;
-  const finalShippingIrr = appliedPromo?.valid ? appliedPromo.finalShippingFeeIrr : baseShippingIrr;
+  const finalShippingIrr = appliedPromo?.valid && appliedPromo.freeShipping ? 0 : baseShippingIrr;
   const freeShippingApplied =
     Boolean(appliedPromo?.valid && appliedPromo.freeShipping) ||
+    Boolean(shippingQuoteData?.selected?.freeShippingApplied) ||
     (configuredShippingIrr > 0 && finalShippingIrr === 0 && subtotalIrr > 0);
   const shippingUsd = Math.round(finalShippingIrr / 680);
   const totalUsd = Math.max(0, subtotalUsd - discountUsd) + shippingUsd;
@@ -931,6 +957,7 @@ const CartDrawer: React.FC = () => {
                                 fullName: addr.fullName,
                                 phone: addr.phone,
                                 address: addr.address,
+                                province: addr.province || '',
                                 city: addr.city,
                                 postalCode: addr.postalCode,
                               })
@@ -984,6 +1011,21 @@ const CartDrawer: React.FC = () => {
                   <div className="grid grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-semibold mb-1">
+                        {language === 'fa' ? 'استان مقصد' : 'Province'}
+                      </label>
+                      <select
+                        value={shipping.province}
+                        onChange={(e) => setShipping({ ...shipping, province: e.target.value })}
+                        className="w-full rounded-2xl glass-sub px-3 py-2.5 text-sm focus:outline-none focus:border-[#E27396]"
+                      >
+                        <option value="">{language === 'fa' ? 'انتخاب استان' : 'Select province'}</option>
+                        {IRAN_PROVINCES.map((prov) => (
+                          <option key={prov} value={prov}>{prov}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">
                         {language === 'fa' ? 'شهر' : 'City'}
                       </label>
                       <input
@@ -993,21 +1035,59 @@ const CartDrawer: React.FC = () => {
                         className="w-full rounded-2xl glass-sub px-4 py-2.5 text-sm focus:outline-none focus:border-[#E27396]"
                       />
                     </div>
-                    <div>
-                      <label className="block text-xs font-semibold mb-1">
-                        {language === 'fa' ? 'کد پستی' : 'Postal Code'}
-                      </label>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        dir="ltr"
-                        required
-                        value={shipping.postalCode}
-                        onChange={(e) =>
-                          setShipping({ ...shipping, postalCode: toDigitsOnly(e.target.value, 20) })
-                        }
-                        className="w-full rounded-2xl glass-sub px-4 py-2.5 text-sm focus:outline-none focus:border-[#E27396]"
-                      />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold mb-1">
+                      {language === 'fa' ? 'کد پستی' : 'Postal Code'}
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      dir="ltr"
+                      required
+                      value={shipping.postalCode}
+                      onChange={(e) =>
+                        setShipping({ ...shipping, postalCode: toDigitsOnly(e.target.value, 20) })
+                      }
+                      className="w-full rounded-2xl glass-sub px-4 py-2.5 text-sm focus:outline-none focus:border-[#E27396]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold mb-1">
+                      {language === 'fa' ? 'روش ارسال' : 'Shipping Method'}
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(shippingQuoteData?.quotes?.length
+                        ? shippingQuoteData.quotes
+                        : SHIPPING_METHODS.map((m) => ({
+                            methodCode: m.code,
+                            ruleNameFa: m.labelFa,
+                            ruleNameEn: m.labelEn,
+                            estimatedDaysFa: m.estimatedDaysFa,
+                            estimatedDaysEn: m.estimatedDaysEn,
+                            finalShippingIrr: baseShippingIrr,
+                            freeShippingApplied: false,
+                          }))
+                      ).map((q) => (
+                        <button
+                          key={q.methodCode}
+                          type="button"
+                          onClick={() => setShippingMethod(q.methodCode)}
+                          className={`p-2.5 rounded-2xl text-start text-[11px] border transition-all cursor-pointer ${
+                            shippingMethod === q.methodCode
+                              ? 'bg-gradient-to-r from-[#DF6B92]/15 to-[#EE8FAD]/15 !border-[#E27396]'
+                              : 'glass-sub'
+                          }`}
+                        >
+                          <p className="font-bold">{language === 'fa' ? q.ruleNameFa : q.ruleNameEn}</p>
+                          <p className="text-[10px] text-[var(--text-muted)]">
+                            {language === 'fa' ? q.estimatedDaysFa : q.estimatedDaysEn} ·{' '}
+                            {q.freeShippingApplied || q.finalShippingIrr === 0
+                              ? language === 'fa' ? 'رایگان' : 'Free'
+                              : `${formatNumber(q.finalShippingIrr, language)} ${language === 'fa' ? 'ت' : 'T'}`}
+                          </p>
+                        </button>
+                      ))}
                     </div>
                   </div>
 

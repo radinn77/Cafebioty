@@ -343,7 +343,7 @@ export async function analyzeFacialImagesWithGemini(
   const start = Date.now();
   const provider = resolveProvider();
   const systemInstruction =
-    'You are Beauty’T High-Precision Cosmetic Vision AI for skincare, scalp, and hair assessment. Perform careful, zone-by-zone visual inspection across facial regions and any visible hairline/scalp/hair strands, producing honest, concrete, non-diagnostic cosmetic insights in natural English and fluent Persian (Farsi).';
+    'You are cafebioty High-Precision Cosmetic Vision AI for skincare, scalp, and hair assessment. Perform careful, zone-by-zone visual inspection across facial regions and any visible hairline/scalp/hair strands, producing honest, concrete, non-diagnostic cosmetic insights in natural English and fluent Persian (Farsi).';
 
   const promptText = `Perform a high-precision multimodal cosmetic visual analysis of these photography angles (${images.map((i) => i.angle).join(', ')}).
 ${userNotes ? `User context & notes: ${userNotes}\n` : ''}
@@ -477,10 +477,10 @@ export async function synthesizeRoutineExplanations(
   }));
 
   const systemInstruction =
-    'You are Beauty’T Analytical AI. Write personalized, scientifically grounded cosmetic explanations in natural English and natural Persian (Farsi).';
+    'You are cafebioty Analytical AI. Write personalized, scientifically grounded cosmetic explanations in natural English and natural Persian (Farsi).';
   const promptText = `User skin & hair profile + questionnaire notes: ${JSON.stringify(profile)}
 Visual observations context: ${visualSummary || 'Questionnaire-only assessment'}
-Pre-validated safe products from Beauty’T database: ${JSON.stringify(productContext)}
+Pre-validated safe products from cafebioty database: ${JSON.stringify(productContext)}
 
 Perform deep holistic reasoning combining the user's photos, questionnaire answers, current products/reactions, and safety constraints. Generate a calm, trustworthy bilingual summary (English + natural Persian) and per-product "whySelected" explanation strictly referencing ONLY these exact products and their documented active ingredients. Never invent studies, percentages, or medical diagnoses.
 Return valid JSON matching:
@@ -573,8 +573,8 @@ export async function synthesizeHomeInsightsWithGemini(
   const start = Date.now();
   const provider = resolveProvider();
   const systemInstruction =
-    'You are Beauty’T Deep Analytical Engine connecting Home insights to user photos, questionnaire, active routine, and full skin+hair catalog.';
-  const promptText = `Analyze this user's complete skin, hair, and routine profile to identify real care gaps and pick the 4 best matching products from the Beauty’T catalog (skin + hair care).
+    'You are cafebioty Deep Analytical Engine connecting Home insights to user photos, questionnaire, active routine, and full skin+hair catalog.';
+  const promptText = `Analyze this user's complete skin, hair, and routine profile to identify real care gaps and pick the 4 best matching products from the cafebioty catalog (skin + hair care).
 Profile: ${context.profileSummary}
 Latest visual scan observations: ${context.visualObservationsSummary}
 Active routine steps: ${context.activeRoutineSummary}
@@ -688,8 +688,8 @@ export async function evaluateProductFitWithGemini(
   const start = Date.now();
   const provider = resolveProvider();
   const systemInstruction =
-    'You are Beauty’T Analytical AI Product Matcher. Never diagnose medical conditions. Respect deterministic safety boundaries.';
-  const promptText = `Evaluate how well this Beauty’T product fits the user's complete skin/hair profile, visual observations, and active routine.
+    'You are cafebioty Analytical AI Product Matcher. Never diagnose medical conditions. Respect deterministic safety boundaries.';
+  const promptText = `Evaluate how well this cafebioty product fits the user's complete skin/hair profile, visual observations, and active routine.
 Product: ${JSON.stringify({
     nameEn: product.nameEn,
     nameFa: product.nameFa,
@@ -769,7 +769,7 @@ export async function evaluateJourneyCheckInWithGemini(
   const start = Date.now();
   const provider = resolveProvider();
   const systemInstruction =
-    'You are Beauty’T Journey Analyst. Encourage safe pacing, barrier comfort, and consistent daylight observation.';
+    'You are cafebioty Journey Analyst. Encourage safe pacing, barrier comfort, and consistent daylight observation.';
   const promptText = `User Skin & Hair Journey check-in: ${JSON.stringify(entry)}
 User complete profile + active routine + prior scan context: ${userContextSummary}
 Provide a supportive, realistic bilingual AI observation reflecting their tolerance score, adherence, lighting consistency, and active products.
@@ -818,12 +818,12 @@ export async function chatWithBeautyConsultant(
 ) {
   const start = Date.now();
   const provider = resolveProvider();
-  const systemInstruction = `You are Beauty’T AI, an expert cosmetic skincare, scalp, and haircare consultant grounded in the user's real Beauty’T profile, latest visual scan observations, active routine steps, journey tolerance logs, and verified catalog formulas.
+  const systemInstruction = `You are cafebioty AI, an expert cosmetic skincare, scalp, and haircare consultant grounded in the user's real cafebioty profile, latest visual scan observations, active routine steps, journey tolerance logs, and verified catalog formulas.
 Always reply in clear, natural, well-structured ${language === 'fa' ? 'Persian (Farsi)' : 'English'}.
 Accuracy rules:
 1. Tailor every answer directly to the user's skin type, sensitivity, pregnancy/breastfeeding flags, allergies, hair/scalp needs, and current active routine.
 2. When recommending layering, timing, or spacing, cite exact active ingredients and check for conflicts (e.g., retinoids vs AHA/BHA/benzoyl peroxide/high-dose vitamin C).
-3. Only recommend Beauty’T products present in the catalog context; cite their exact names and key benefits/prices when relevant.
+3. Only recommend cafebioty products present in the catalog context; cite their exact names and key benefits/prices when relevant.
 4. Never diagnose dermatological diseases or claim clinical diagnostic measurements.
 5. If severe burning, swelling, blistering, or worsening rash is reported, advise stopping active products immediately and consulting a licensed dermatologist.`;
 
@@ -831,7 +831,7 @@ Accuracy rules:
     .filter((h) => h && typeof h.text === 'string' && h.text.trim().length > 0)
     .slice(-10);
 
-  const contextMessage = `Complete user & Beauty’T catalog context:\n${contextSummary}\n\nPreferred reply language: ${language === 'fa' ? 'Persian (Farsi)' : 'English'}`;
+  const contextMessage = `Complete user & cafebioty catalog context:\n${contextSummary}\n\nPreferred reply language: ${language === 'fa' ? 'Persian (Farsi)' : 'English'}`;
 
   try {
     if (provider === 'openai') {
@@ -886,7 +886,7 @@ Accuracy rules:
             text:
               language === 'fa'
                 ? 'پروفایل پوست و مو، نتایج اسکن تصویری، روتین فعال و فهرست محصولات تاییدشده شما را دقیق بررسی کردم. سوال خود را بپرسید.'
-                : 'I have reviewed your skin & hair profile, visual scan observations, active routine, and verified Beauty’T catalog. Ready to help.',
+                : 'I have reviewed your skin & hair profile, visual scan observations, active routine, and verified cafebioty catalog. Ready to help.',
           },
         ],
       },
@@ -921,10 +921,10 @@ export async function analyzeIngredientLabelWithGemini(
   const start = Date.now();
   const provider = resolveProvider();
   const systemInstruction =
-    'You are Beauty’T AI Ingredient Scanner. Extract INCI ingredients transparently, warn that OCR must be verified by the user, and cross-check compatibility with known evidence.';
+    'You are cafebioty AI Ingredient Scanner. Extract INCI ingredients transparently, warn that OCR must be verified by the user, and cross-check compatibility with known evidence.';
   const promptText = `${input.manualIngredientsText ? `User-provided / corrected ingredient list: ${input.manualIngredientsText}\n` : 'Extract the INCI ingredient list from the product label image.'}
 Current user routine active ingredients: ${currentRoutineActives.join(', ') || 'None specified'}
-Beauty’T Scientific Knowledge Base references: ${JSON.stringify(knownIngredientsDb)}
+cafebioty Scientific Knowledge Base references: ${JSON.stringify(knownIngredientsDb)}
 Return extracted ingredients (so user can verify/correct OCR), key active functions, compatibility check with the user's current routine, and precautions in both English and Persian.
 Return valid JSON strictly matching:
 {
@@ -1018,7 +1018,7 @@ export async function evaluateFollowUpWithGemini(
   const start = Date.now();
   const provider = resolveProvider();
   const systemInstruction =
-    'You are Beauty’T AI Safety Follow-Up Consultant. Prioritize barrier recovery and user safety over routine complexity.';
+    'You are cafebioty AI Safety Follow-Up Consultant. Prioritize barrier recovery and user safety over routine complexity.';
   const promptText = `User follow-up check-in: ${JSON.stringify(feedback)}
 Active routine products: ${activeProductsSummary}
 Evaluate product tolerance safely. If irritation is reported, advise pausing the suspected active product immediately, simplifying to gentle cleanser + ceramide moisturizer + sunscreen, and consulting a dermatologist if symptoms are severe or persistent. Never recommend doubling doses or adding unnecessary actives.
@@ -1132,7 +1132,7 @@ export async function compareProductsWithAi(
   const start = Date.now();
   const provider = resolveProvider();
   const systemInstruction =
-    'You are Beauty’T Clinical Formulation & Personalization Analyst AI. Read both products’ complete descriptions, ingredients, usage instructions, and safety notes carefully, extract a sharp practical essence for each product, evaluate both against the shopper’s skin and hair profile, and announce a clear final verdict in fluent Persian (Farsi) and English. Never invent facts outside the supplied data and never make medical diagnoses.';
+    'You are cafebioty Clinical Formulation & Personalization Analyst AI. Read both products’ complete descriptions, ingredients, usage instructions, and safety notes carefully, extract a sharp practical essence for each product, evaluate both against the shopper’s skin and hair profile, and announce a clear final verdict in fluent Persian (Farsi) and English. Never invent facts outside the supplied data and never make medical diagnoses.';
 
   const promptText = `Compare Product A and Product B using their FULL descriptions, ingredients, usage, and the shopper's complete skin & hair profile.
 Product A (Full Specs & Description): ${JSON.stringify(productA)}
@@ -1345,7 +1345,7 @@ export async function analyzeSkinProgressWithAi(
   const provider = resolveProvider();
   const isBaseline = !params.firstImage && !params.previousImage;
 
-  const systemInstruction = `You are Cafe Beauty (cafebioty) AI Cosmetic Skin Progress Analyst.
+  const systemInstruction = `You are cafebioty AI Cosmetic Skin Progress Analyst.
 Respond in warm, friendly, natural Persian (Farsi) with a supportive non-medical tone.
 STRICT RULES:
 1. NEVER make medical diagnoses (do not diagnose acne vulgaris, rosacea, melasma, eczema, skin cancer, etc.). Use cosmetic observational phrasing.

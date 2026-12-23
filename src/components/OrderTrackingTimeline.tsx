@@ -59,8 +59,8 @@ const STAGES: StageConfig[] = [
     titleEn: 'Payment Verified & Confirmed',
     shortFa: 'تایید سفارش',
     shortEn: 'Confirmed',
-    descFa: 'پرداخت با موفقیت تایید شد و سفارش شما وارد صف آماده‌سازی Cafe Beauty گردید.',
-    descEn: 'Payment verified and your order is queued at Cafe Beauty fulfillment.',
+    descFa: 'پرداخت با موفقیت تایید شد و سفارش شما وارد صف آماده‌سازی cafebioty گردید.',
+    descEn: 'Payment verified and your order is queued at cafebioty fulfillment.',
     badgeFa: 'تراکنش تایید شد',
     badgeEn: 'Payment Verified',
   },
@@ -101,8 +101,9 @@ const STAGES: StageConfig[] = [
 
 function resolveStageIndex(status: string, paymentStatus: string): number {
   if (status === 'cancelled') return -2;
+  if (status === 'returned') return -3;
   if (status === 'delivered') return 3;
-  if (status === 'shipped') return 2;
+  if (status === 'handed_to_carrier' || status === 'shipped' || status === 'out_for_delivery') return 2;
   if (status === 'preparing') return 1;
   if (status === 'confirmed' || paymentStatus === 'paid') return 0;
   return -1; // awaiting_payment
@@ -304,7 +305,8 @@ export const OrderTrackingTimeline: React.FC<OrderTrackingTimelineProps> = ({
     setInspectedIndex(null);
   }, [status, paymentStatus]);
 
-  if (liveIndex === -2) {
+  if (liveIndex === -2 || liveIndex === -3) {
+    const isReturned = liveIndex === -3;
     return (
       <div className="rounded-2xl bg-rose-50/80 border border-rose-200/80 px-4 py-3 flex items-center gap-3 text-xs">
         <div className="w-9 h-9 rounded-full bg-rose-500/15 text-rose-600 flex items-center justify-center shrink-0">
@@ -312,10 +314,20 @@ export const OrderTrackingTimeline: React.FC<OrderTrackingTimelineProps> = ({
         </div>
         <div>
           <p className="font-bold text-rose-700">
-            {language === 'fa' ? 'سفارش لغو شده است' : 'Order Cancelled'}
+            {isReturned
+              ? language === 'fa'
+                ? 'سفارش مرجوع شده است'
+                : 'Order Returned'
+              : language === 'fa'
+              ? 'سفارش لغو شده است'
+              : 'Order Cancelled'}
           </p>
           <p className="text-[11px] text-rose-600/85 mt-0.5">
-            {language === 'fa'
+            {isReturned
+              ? language === 'fa'
+                ? 'مرسوله مرجوعی دریافت و در تاریخچه سفارش ثبت شده است.'
+                : 'Returned parcel recorded in your order history.'
+              : language === 'fa'
               ? 'در صورت کسر وجه، مبلغ به کیف پول یا حساب شما بازگردانده می‌شود.'
               : 'If charged, the amount is returned to your wallet or original payment method.'}
           </p>
@@ -406,7 +418,17 @@ export const OrderTrackingTimeline: React.FC<OrderTrackingTimelineProps> = ({
                 )}
               </div>
               <h4 className="font-display text-sm sm:text-base font-extrabold text-[#1A0F15] leading-snug">
-                {language === 'fa' ? activeStage.titleFa : activeStage.titleEn}
+                {!isPreviewingOther && status === 'handed_to_carrier'
+                  ? language === 'fa'
+                    ? 'تحویل داده شده به شرکت حمل‌ونقل'
+                    : 'Handed to Carrier'
+                  : !isPreviewingOther && status === 'out_for_delivery'
+                  ? language === 'fa'
+                    ? 'در حال توزیع توسط مأمور پست'
+                    : 'Out for Delivery'
+                  : language === 'fa'
+                  ? activeStage.titleFa
+                  : activeStage.titleEn}
               </h4>
               <p className="text-xs text-[var(--text-muted)] leading-relaxed">
                 {language === 'fa' ? activeStage.descFa : activeStage.descEn}

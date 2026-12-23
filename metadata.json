@@ -1,5 +1,5 @@
 {
-  "name": "Beauty’T",
+  "name": "cafebioty",
   "description": "Your Skin. Your Science. Your Beauty. AI-powered personalized skincare consultation, scientific routine assistant, and curated skincare platform.",
   "requestFramePermissions": ["camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

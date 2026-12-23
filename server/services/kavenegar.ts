@@ -93,7 +93,7 @@ export async function sendKavenegarOtpSms(
   }
 
   const sender = (process.env.KAVENEGAR_SENDER || '').trim();
-  const message = `کد تایید Cafe Beauty:\n${code}\nاین کد تا ۵ دقیقه معتبر است.`;
+  const message = `کد تایید cafebioty:\n${code}\nاین کد تا ۵ دقیقه معتبر است.`;
   const params: Record<string, string> = {
     receptor,
     message,
@@ -134,7 +134,7 @@ export async function sendKavenegarOrderConfirmedSms(
       await postKavenegarForm(apiKey, 'sms/send.json', {
         receptor,
         sender,
-        message: `سفارش ${orderNumber} در Cafe Beauty با موفقیت ثبت و پرداخت شد.${refText}`,
+        message: `سفارش ${orderNumber} در cafebioty با موفقیت ثبت و پرداخت شد.${refText}`,
       });
     }
   } catch (err) {
@@ -179,7 +179,7 @@ export async function sendKavenegarOrderStatusSms(
       await postKavenegarForm(apiKey, 'sms/send.json', {
         receptor,
         sender,
-        message: `وضعیت سفارش ${orderNumber} در Cafe Beauty به «${labelFa}» تغییر یافت.`,
+        message: `وضعیت سفارش ${orderNumber} در cafebioty به «${labelFa}» تغییر یافت.`,
       });
     }
   } catch (err) {

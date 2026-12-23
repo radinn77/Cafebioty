@@ -54,7 +54,7 @@ async function generateStoryShareBlob(params: {
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas unavailable');
 
-  // Background gradient matching Cafe Beauty pearl-rose theme
+  // Background gradient matching cafebioty pearl-rose theme
   const bg = ctx.createLinearGradient(0, 0, W, H);
   bg.addColorStop(0, '#FFF6FA');
   bg.addColorStop(0.55, '#FCE7F0');

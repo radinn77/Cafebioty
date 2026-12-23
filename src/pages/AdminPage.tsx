@@ -51,6 +51,8 @@ import { AuthGateCard } from '../components/Layout';
 import { CountryFlag, normalizeCountryCode, PRODUCT_COUNTRIES } from '../lib/countries';
 import { BrandLogo } from '../components/BrandLogo';
 import { PostalLabelModal } from '../components/PostalLabelModal';
+import { AdminCommercePanels } from '../components/AdminCommercePanels';
+import { AdminAccountingPanel } from '../components/AdminAccountingPanel';
 import {
   DEFAULT_ADMIN_SENDER_INFO,
   DEFAULT_STOREFRONT_FILTER_CONFIG,
@@ -352,7 +354,7 @@ interface AdminAccessStatus {
   unlocked: boolean;
 }
 
-type AdminTab = 'orders' | 'products' | 'promos' | 'storefront' | 'content' | 'users' | 'settings';
+type AdminTab = 'orders' | 'products' | 'promos' | 'storefront' | 'accounting' | 'content' | 'users' | 'settings';
 
 const VALID_CATEGORIES = new Set([
   'cleansers',
@@ -371,12 +373,15 @@ const VALID_CATEGORIES = new Set([
 ]);
 
 const ORDER_STATUS_OPTIONS: Array<{ value: string; fa: string; en: string }> = [
-  { value: 'awaiting_payment', fa: 'در انتظار پرداخت', en: 'Awaiting Payment' },
-  { value: 'confirmed', fa: 'تایید پرداخت و سفارش', en: 'Confirmed' },
-  { value: 'preparing', fa: 'پردازش و بسته‌بندی', en: 'Processing' },
-  { value: 'shipped', fa: 'تحویل پستچی و ارسال شده', en: 'With Courier / Shipped' },
-  { value: 'delivered', fa: 'تحویل داده شده', en: 'Delivered' },
+  { value: 'awaiting_payment', fa: 'ثبت سفارش (در انتظار پرداخت)', en: 'Awaiting Payment' },
+  { value: 'confirmed', fa: 'تأیید پرداخت', en: 'Payment Confirmed' },
+  { value: 'preparing', fa: 'آماده‌سازی سفارش', en: 'Preparing Order' },
+  { value: 'handed_to_carrier', fa: 'تحویل به شرکت حمل‌ونقل', en: 'Handed to Carrier' },
+  { value: 'shipped', fa: 'ارسال شده', en: 'Shipped' },
+  { value: 'out_for_delivery', fa: 'در حال توزیع', en: 'Out for Delivery' },
+  { value: 'delivered', fa: 'تحویل مشتری', en: 'Delivered' },
   { value: 'cancelled', fa: 'لغو شده', en: 'Cancelled' },
+  { value: 'returned', fa: 'مرجوع شده', en: 'Returned' },
 ];
 
 const PAYMENT_STATUS_OPTIONS: Array<{ value: string; fa: string; en: string }> = [
@@ -470,7 +475,7 @@ function normalizeImportedRow(rawRecord: Record<string, unknown>, idx: number): 
 
   if (!sku && !nameEn && !nameFa) return null;
 
-  const finalSku = (sku || `BT-IMP-${idx + 1}`).slice(0, 64);
+  const finalSku = (sku || `CB-IMP-${idx + 1}`).slice(0, 64);
   const finalNameEn = (nameEn || nameFa || `Product ${idx + 1}`).slice(0, 240);
   const finalNameFa = (nameFa || finalNameEn).slice(0, 240);
 
@@ -700,7 +705,7 @@ function normalizeImportedRow(rawRecord: Record<string, unknown>, idx: number): 
     originCountry,
     applicationMethodEn,
     applicationMethodFa,
-    brand: (pickField(rawRecord, ['brand', 'برند']) || 'Cafe Beauty Lab').slice(0, 120),
+    brand: (pickField(rawRecord, ['brand', 'برند']) || 'cafebioty Lab').slice(0, 120),
     category,
     imageUrl: sanitizeImportedImageUrl(
       pickField(rawRecord, ['imageUrl', 'image_url', 'imagelink', 'image', 'تصویر', 'لینکعکس', 'عکس'])
@@ -769,7 +774,7 @@ async function parseSpreadsheetFile(file: File): Promise<BulkImportProductItem[]
 
 const TEMPLATE_SAMPLE_ROWS: Array<Record<string, unknown>> = [
   {
-    sku: 'BT-IMP-101',
+    sku: 'CB-IMP-101',
     nameFa: 'اسنس آرامش‌بخش سیکا',
     nameEn: 'Cica Soothing Essence',
     shortDescFa: 'اسنس سبک سنتلا برای کاهش قرمزی و آبرسانی فوری پوست حساس.',
@@ -779,7 +784,7 @@ const TEMPLATE_SAMPLE_ROWS: Array<Record<string, unknown>> = [
     originCountry: 'KR',
     applicationMethodFa: 'صبح و شب ۳ تا ۴ قطره را پس از شستشو با کف دست روی پوست ضربه بزنید.',
     applicationMethodEn: 'Pat 3–4 drops onto clean skin morning and evening before serum.',
-    brand: 'Cafe Beauty Lab',
+    brand: 'cafebioty Lab',
     category: 'toners',
     imageUrl: '/src/assets/images/product_cleanser_silk_1796660037992.jpg',
     priceIrr: 1650000,
@@ -800,7 +805,7 @@ const TEMPLATE_SAMPLE_ROWS: Array<Record<string, unknown>> = [
     fullIngredients: 'Aqua, Centella Asiatica Extract, Panthenol, Madecassoside, Glycerin',
   },
   {
-    sku: 'BT-IMP-102',
+    sku: 'CB-IMP-102',
     nameFa: 'تونیک تراکم مو پپتید',
     nameEn: 'Peptide Hair Density Tonic',
     shortDescFa: 'تونیک تقویت ریشه و افزایش ضخامت تار مو با پپتید و بیوتین بدون چربی.',
@@ -810,7 +815,7 @@ const TEMPLATE_SAMPLE_ROWS: Array<Record<string, unknown>> = [
     originCountry: 'FR',
     applicationMethodFa: 'شب‌ها روی کف سر تمیز اسپری کرده و به‌آرامی ماساژ دهید؛ نیاز به آبکشی ندارد.',
     applicationMethodEn: 'Part clean scalp and spray nightly; massage gently without rinsing.',
-    brand: 'Cafe Beauty Hair Lab',
+    brand: 'cafebioty Hair Lab',
     category: 'hair_serums',
     imageUrl: '/src/assets/images/product_hair_serum_1796666246205.jpg',
     priceIrr: 2180000,
@@ -1009,7 +1014,7 @@ export const AdminConsole: React.FC<{ embedded?: boolean }> = ({ embedded = fals
     warningsFa: 'فقط برای مصرف خارجی.',
     waitingSeconds: 0,
     originCountry: 'KR',
-    brand: 'Cafe Beauty Lab',
+    brand: 'cafebioty Lab',
     category: 'serums',
     imageUrl: DEFAULT_PRODUCT_IMAGE,
     priceUsd: 2900,
@@ -1432,7 +1437,11 @@ export const AdminConsole: React.FC<{ embedded?: boolean }> = ({ embedded = fals
     }
   };
 
-  const uploadProductImageFile = async (file: File, onDone: (url: string) => void) => {
+  const uploadProductImageFile = async (
+    file: File,
+    onDone: (url: string) => void,
+    customToast?: { fa: string; en: string }
+  ) => {
     setUploadingImage(true);
     try {
       const { base64, mimeType } = await readAndPrepareImage(file);
@@ -1441,7 +1450,11 @@ export const AdminConsole: React.FC<{ embedded?: boolean }> = ({ embedded = fals
         body: JSON.stringify({ base64Data: base64, mimeType }),
       });
       onDone(res.imageUrl);
-      showToast(language === 'fa' ? 'تصویر محصول آپلود شد' : 'Product image uploaded');
+      if (customToast) {
+        showToast(language === 'fa' ? customToast.fa : customToast.en);
+      } else {
+        showToast(language === 'fa' ? 'تصویر محصول آپلود شد' : 'Product image uploaded');
+      }
     } catch (err: unknown) {
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
         showToast(
@@ -1457,13 +1470,54 @@ export const AdminConsole: React.FC<{ embedded?: boolean }> = ({ embedded = fals
     }
   };
 
+  const persistHighlightImage = (highlightId: string, imageUrl: string) => {
+    const nextHighlights = highlightsDraft.map((h) =>
+      h.id === highlightId ? { ...h, imageUrl } : h
+    );
+    setHighlightsDraft(nextHighlights);
+    saveCategoriesMutation.mutate({
+      categoryOptions: allCategoryOptions,
+      highlights: nextHighlights,
+      toastFa: 'عکس هایلایت دسته‌بندی ذخیره شد',
+      toastEn: 'Highlight image saved',
+    });
+  };
+
+  const persistCategoryHighlightImage = (cat: StorefrontCategoryOption, imageUrl: string) => {
+    const existingIdx = highlightsDraft.findIndex(
+      (h) => h.filterKind === 'category' && h.filterValue === cat.id
+    );
+    const nextHighlights =
+      existingIdx >= 0
+        ? highlightsDraft.map((h, i) => (i === existingIdx ? { ...h, imageUrl } : h))
+        : [
+            ...highlightsDraft,
+            {
+              id: `hl-cat-${cat.id}`,
+              filterKind: 'category' as HighlightFilterKind,
+              filterValue: cat.id,
+              labelFa: cat.labelFa || cat.id,
+              labelEn: cat.labelEn || cat.labelFa || cat.id,
+              imageUrl,
+              enabled: true,
+            },
+          ];
+    setHighlightsDraft(nextHighlights);
+    saveCategoriesMutation.mutate({
+      categoryOptions: allCategoryOptions,
+      highlights: nextHighlights,
+      toastFa: 'عکس هایلایت دسته‌بندی ذخیره شد',
+      toastEn: 'Category highlight image saved',
+    });
+  };
+
   const createProd = useMutation({
     mutationFn: () => {
       const safeNameEn = (newProd.nameEn || newProd.nameFa).trim();
       const safeNameFa = (newProd.nameFa || newProd.nameEn).trim();
       const autoSku =
         newProd.sku.trim() ||
-        `BT-${Date.now().toString(36).slice(-4).toUpperCase()}${Math.floor(10 + Math.random() * 89)}`;
+        `CB-${Date.now().toString(36).slice(-4).toUpperCase()}${Math.floor(10 + Math.random() * 89)}`;
       const parsedActives = parseActiveIngredientsText(newProd.activeIngredientsText);
       const parsedFull = parseCommaList(newProd.fullIngredientsText);
       const cleanStock = Math.max(0, Math.round(newProd.stock || 0));
@@ -1480,7 +1534,7 @@ export const AdminConsole: React.FC<{ embedded?: boolean }> = ({ embedded = fals
           longDescEn: newProd.longDescEn.trim(),
           longDescFa: newProd.longDescFa.trim(),
           originCountry: normalizeCountryCode(newProd.originCountry),
-          brand: newProd.brand.trim() || 'Cafe Beauty Lab',
+          brand: newProd.brand.trim() || 'cafebioty Lab',
           category: newProd.category,
           imageUrl: newProd.imageUrl.trim() || DEFAULT_PRODUCT_IMAGE,
           priceUsd: cleanPriceUsd,
@@ -1848,7 +1902,7 @@ export const AdminConsole: React.FC<{ embedded?: boolean }> = ({ embedded = fals
     for (let i = 0; i < 6; i += 1) {
       suffix += chars[Math.floor(Math.random() * chars.length)];
     }
-    setPromoForm((prev) => ({ ...prev, code: `BT-${suffix}` }));
+    setPromoForm((prev) => ({ ...prev, code: `CB-${suffix}` }));
   };
 
   const savePromoMutation = useMutation({
@@ -2095,13 +2149,13 @@ export const AdminConsole: React.FC<{ embedded?: boolean }> = ({ embedded = fals
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'cafebeauty-products-template.csv';
+    a.download = 'cafebioty-products-template.csv';
     a.click();
     URL.revokeObjectURL(url);
   };
 
   const downloadExcelTemplate = () => {
-    void exportRowsToExcel(TEMPLATE_SAMPLE_ROWS, 'cafebeauty-products-template.xlsx');
+    void exportRowsToExcel(TEMPLATE_SAMPLE_ROWS, 'cafebioty-products-template.xlsx');
   };
 
   const exportCatalogExcel = () => {
@@ -2138,7 +2192,7 @@ export const AdminConsole: React.FC<{ embedded?: boolean }> = ({ embedded = fals
       fullIngredients: (p.fullIngredients || []).join(', '),
       activeIngredients: formatActiveIngredientsText(p.activeIngredients),
     }));
-    void exportRowsToExcel(rows, 'cafebeauty-catalog-export.xlsx');
+    void exportRowsToExcel(rows, 'cafebioty-catalog-export.xlsx');
     showToast(language === 'fa' ? 'فایل اکسل کاتالوگ دانلود شد' : 'Catalog Excel exported');
   };
 
@@ -2580,6 +2634,7 @@ export const AdminConsole: React.FC<{ embedded?: boolean }> = ({ embedded = fals
     { id: 'products', fa: 'محصولات و اکسل', en: 'Catalog & Excel', icon: <FileSpreadsheet className="w-4 h-4" /> },
     { id: 'promos', fa: 'کدهای تخفیف و ارسال', en: 'Promos & Shipping', icon: <Tag className="w-4 h-4" /> },
     { id: 'storefront', fa: 'ویترین و کلیدها', en: 'Storefront Keys', icon: <Store className="w-4 h-4" /> },
+    { id: 'accounting', fa: 'حسابداری و درآمد', en: 'Accounting', icon: <Coins className="w-4 h-4" /> },
     { id: 'content', fa: 'دانش و نظرات', en: 'Science & Community', icon: <FlaskConical className="w-4 h-4" /> },
     { id: 'users', fa: 'کاربران و کیف پول', en: 'Users & Wallet', icon: <Users className="w-4 h-4" /> },
     { id: 'settings', fa: 'تنظیمات و اتصال', en: 'Settings & Keys', icon: <KeyRound className="w-4 h-4" /> },
@@ -2603,7 +2658,7 @@ export const AdminConsole: React.FC<{ embedded?: boolean }> = ({ embedded = fals
       keyName: 'APP_URL',
       configured: data.configFlags.appUrlConfigured,
       group: 'Domain',
-      descFa: 'آدرس دامنه اصلی سرور (مثال: https://cafebeauty.ir) برای بازگشت درگاه زرین‌پال',
+      descFa: 'آدرس دامنه اصلی سرور (مثال: https://cafebioty.ir) برای بازگشت درگاه زرین‌پال',
       descEn: 'Live HTTPS backend domain for Zarinpal payment callbacks',
     },
     {
@@ -2673,7 +2728,7 @@ GEMINI_API_KEY=
 ZARINPAL_MERCHANT_ID=
 ZARINPAL_SANDBOX=false
 KAVENEGAR_API_KEY=
-KAVENEGAR_OTP_TEMPLATE=cafebeauty-otp
+KAVENEGAR_OTP_TEMPLATE=cafebioty-otp
 KAVENEGAR_SENDER=
 KAVENEGAR_ORDER_TEMPLATE=
 KAVENEGAR_STATUS_TEMPLATE=`;
@@ -2733,7 +2788,7 @@ KAVENEGAR_STATUS_TEMPLATE=`;
       </div>
 
       {/* Equal-size Glass Navigation Tabs */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+      <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-2.5">
         {tabs.map((tab) => {
           const active = activeTab === tab.id;
           return (
@@ -3340,7 +3395,7 @@ KAVENEGAR_STATUS_TEMPLATE=`;
                 <input
                   value={newProd.sku}
                   onChange={(e) => setNewProd({ ...newProd, sku: e.target.value.toUpperCase() })}
-                  placeholder="SKU (e.g. BT-NEW-01)"
+                  placeholder="SKU (e.g. CB-NEW-01)"
                   dir="ltr"
                   className="flex-1 rounded-full glass-sub px-4 py-2.5 outline-none font-mono"
                 />
@@ -3349,7 +3404,7 @@ KAVENEGAR_STATUS_TEMPLATE=`;
                   onClick={() =>
                     setNewProd((prev) => ({
                       ...prev,
-                      sku: `BT-${Math.floor(1000 + Math.random() * 9000)}`,
+                      sku: `CB-${Math.floor(1000 + Math.random() * 9000)}`,
                     }))
                   }
                   className="px-3 rounded-full glass-sub text-[10px] font-bold cursor-pointer"
@@ -3765,18 +3820,80 @@ KAVENEGAR_STATUS_TEMPLATE=`;
               </label>
             </div>
 
-            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-64 overflow-y-auto pe-1 text-xs">
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-80 overflow-y-auto pe-1 text-xs">
               {allCategoryOptions.map((cat) => {
                 const prodCount = categoryCounts.get(cat.id) || 0;
+                const linkedHighlight = highlightsDraft.find(
+                  (h) => h.filterKind === 'category' && h.filterValue === cat.id
+                );
                 return (
                   <div
                     key={cat.id}
-                    className="rounded-2xl glass-sub p-2.5 space-y-1.5 border border-[var(--border-hairline)]"
+                    className="rounded-2xl glass-sub p-2.5 space-y-2 border border-[var(--border-hairline)]"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-[10px] text-[var(--text-muted)] truncate" dir="ltr">
-                        {cat.id}
-                      </span>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <label
+                          className="relative group w-9 h-9 rounded-full overflow-hidden border border-[#E27396]/40 shrink-0 cursor-pointer block"
+                          title={language === 'fa' ? 'تغییر عکس هایلایت دسته' : 'Change category highlight image'}
+                        >
+                          <img
+                            src={linkedHighlight?.imageUrl || DEFAULT_PRODUCT_IMAGE}
+                            alt={cat.labelEn}
+                            className="w-full h-full object-cover"
+                          />
+                          <span className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
+                            <ImagePlus className="w-3.5 h-3.5" />
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            disabled={uploadingImage || saveCategoriesMutation.isPending}
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              e.currentTarget.value = '';
+                              if (!file) return;
+                              void uploadProductImageFile(
+                                file,
+                                (url) => persistCategoryHighlightImage(cat, url),
+                                {
+                                  fa: 'عکس آپلود شد و در حال ذخیره است...',
+                                  en: 'Image uploaded, saving highlight...',
+                                }
+                              );
+                            }}
+                          />
+                        </label>
+                        <div className="min-w-0">
+                          <span className="font-mono text-[10px] text-[var(--text-muted)] block truncate" dir="ltr">
+                            {cat.id}
+                          </span>
+                          <label className="text-[10px] font-bold text-[#C8537A] dark:text-[#F2A0BA] cursor-pointer hover:underline inline-flex items-center gap-1">
+                            <ImagePlus className="w-3 h-3" />
+                            {language === 'fa' ? 'تغییر عکس' : 'Change photo'}
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              disabled={uploadingImage || saveCategoriesMutation.isPending}
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                e.currentTarget.value = '';
+                                if (!file) return;
+                                void uploadProductImageFile(
+                                  file,
+                                  (url) => persistCategoryHighlightImage(cat, url),
+                                  {
+                                    fa: 'عکس آپلود شد و در حال ذخیره است...',
+                                    en: 'Image uploaded, saving highlight...',
+                                  }
+                                );
+                              }}
+                            />
+                          </label>
+                        </div>
+                      </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <span className="text-[10px] font-bold text-[var(--text-muted)] tabular-nums">
                           {language === 'fa'
@@ -5082,16 +5199,43 @@ KAVENEGAR_STATUS_TEMPLATE=`;
             <h3 className="font-extrabold">
               {language === 'fa' ? 'هایلایت‌های دایره‌ای بالای فروشگاه' : 'Circular Storefront Highlights'}
             </h3>
-            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-72 overflow-y-auto pe-1">
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-[26rem] overflow-y-auto pe-1">
               {highlightsDraft.map((item, idx) => (
                 <div key={item.id} className="rounded-2xl glass-sub p-3 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
-                      <img
-                        src={item.imageUrl || DEFAULT_PRODUCT_IMAGE}
-                        alt={item.labelEn}
-                        className="w-10 h-10 rounded-full object-cover border border-[#E27396]/40 shrink-0"
-                      />
+                      <label
+                        className="relative group w-11 h-11 rounded-full overflow-hidden border border-[#E27396]/40 shrink-0 cursor-pointer block"
+                        title={language === 'fa' ? 'تغییر عکس هایلایت' : 'Change highlight photo'}
+                      >
+                        <img
+                          src={item.imageUrl || DEFAULT_PRODUCT_IMAGE}
+                          alt={item.labelEn}
+                          className="w-full h-full object-cover"
+                        />
+                        <span className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
+                          <ImagePlus className="w-4 h-4" />
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          disabled={uploadingImage || saveCategoriesMutation.isPending}
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.currentTarget.value = '';
+                            if (!file) return;
+                            void uploadProductImageFile(
+                              file,
+                              (url) => persistHighlightImage(item.id, url),
+                              {
+                                fa: 'عکس آپلود شد و در حال ذخیره است...',
+                                en: 'Image uploaded, saving highlight...',
+                              }
+                            );
+                          }}
+                        />
+                      </label>
                       <span className="font-bold truncate">
                         {language === 'fa' ? item.labelFa : item.labelEn}
                       </span>
@@ -5163,73 +5307,156 @@ KAVENEGAR_STATUS_TEMPLATE=`;
                       className="rounded-full glass-panel px-2.5 py-1 text-[11px]"
                     />
                   </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      value={item.imageUrl}
+                      onChange={(e) =>
+                        setHighlightsDraft((prev) =>
+                          prev.map((h) => (h.id === item.id ? { ...h, imageUrl: e.target.value } : h))
+                        )
+                      }
+                      placeholder={language === 'fa' ? 'لینک عکس (URL)' : 'Image URL'}
+                      dir="ltr"
+                      className="flex-1 min-w-0 rounded-full glass-panel px-2.5 py-1 text-[10px]"
+                    />
+                    <label className="shrink-0 min-h-[26px] px-2.5 rounded-full bg-gradient-to-r from-[#DF6B92] to-[#EE8FAD] text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer">
+                      <ImagePlus className="w-3 h-3" />
+                      {uploadingImage
+                        ? language === 'fa'
+                          ? '...'
+                          : '...'
+                        : language === 'fa'
+                        ? 'تغییر عکس'
+                        : 'Upload'}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        disabled={uploadingImage || saveCategoriesMutation.isPending}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.currentTarget.value = '';
+                          if (!file) return;
+                          void uploadProductImageFile(
+                            file,
+                            (url) => persistHighlightImage(item.id, url),
+                            {
+                              fa: 'عکس آپلود شد و در حال ذخیره است...',
+                              en: 'Image uploaded, saving highlight...',
+                            }
+                          );
+                        }}
+                      />
+                    </label>
+                  </div>
                 </div>
               ))}
             </div>
 
             {/* Add Highlight Mini-Form */}
-            <div className="rounded-2xl glass-sub p-3 grid sm:grid-cols-5 gap-2 items-center">
-              <select
-                value={newHighlightForm.filterKind}
-                onChange={(e) =>
-                  setNewHighlightForm((p) => ({
-                    ...p,
-                    filterKind: e.target.value as HighlightFilterKind,
-                  }))
-                }
-                className="rounded-full glass-panel px-3 py-1.5 font-bold"
-              >
-                <option value="category">{language === 'fa' ? 'دسته محصول' : 'Category'}</option>
-                <option value="brand">{language === 'fa' ? 'برند' : 'Brand'}</option>
-                <option value="concern">{language === 'fa' ? 'نیاز پوستی' : 'Concern'}</option>
-                <option value="skinType">{language === 'fa' ? 'نوع پوست' : 'Skin Type'}</option>
-                <option value="all">{language === 'fa' ? 'همه محصولات' : 'All'}</option>
-              </select>
-              <input
-                value={newHighlightForm.filterValue}
-                onChange={(e) => setNewHighlightForm((p) => ({ ...p, filterValue: e.target.value }))}
-                placeholder="filterValue (e.g. serums)"
-                dir="ltr"
-                className="rounded-full glass-panel px-3 py-1.5"
-              />
-              <input
-                value={newHighlightForm.labelFa}
-                onChange={(e) => setNewHighlightForm((p) => ({ ...p, labelFa: e.target.value }))}
-                placeholder="عنوان فارسی"
-                className="rounded-full glass-panel px-3 py-1.5"
-              />
-              <input
-                value={newHighlightForm.labelEn}
-                onChange={(e) => setNewHighlightForm((p) => ({ ...p, labelEn: e.target.value }))}
-                placeholder="EN Title"
-                dir="ltr"
-                className="rounded-full glass-panel px-3 py-1.5"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  const id = `hl-${Date.now()}`;
-                  const labelFa = newHighlightForm.labelFa.trim() || newHighlightForm.labelEn.trim();
-                  const labelEn = newHighlightForm.labelEn.trim() || labelFa;
-                  if (!labelFa) return;
-                  setHighlightsDraft((prev) => [
-                    ...prev,
-                    {
-                      id,
-                      filterKind: newHighlightForm.filterKind,
-                      filterValue: newHighlightForm.filterValue.trim() || 'all',
-                      labelFa,
-                      labelEn,
-                      imageUrl: newHighlightForm.imageUrl || DEFAULT_PRODUCT_IMAGE,
-                      enabled: true,
-                    },
-                  ]);
-                  setNewHighlightForm((p) => ({ ...p, labelFa: '', labelEn: '' }));
-                }}
-                className="min-h-[34px] rounded-full bg-gradient-to-r from-[#DF6B92] to-[#EE8FAD] text-white font-bold cursor-pointer"
-              >
-                + {language === 'fa' ? 'افزودن هایلایت' : 'Add Highlight'}
-              </button>
+            <div className="rounded-2xl glass-sub p-3 space-y-2">
+              <div className="grid sm:grid-cols-5 gap-2 items-center">
+                <select
+                  value={newHighlightForm.filterKind}
+                  onChange={(e) =>
+                    setNewHighlightForm((p) => ({
+                      ...p,
+                      filterKind: e.target.value as HighlightFilterKind,
+                    }))
+                  }
+                  className="rounded-full glass-panel px-3 py-1.5 font-bold"
+                >
+                  <option value="category">{language === 'fa' ? 'دسته محصول' : 'Category'}</option>
+                  <option value="brand">{language === 'fa' ? 'برند' : 'Brand'}</option>
+                  <option value="concern">{language === 'fa' ? 'نیاز پوستی' : 'Concern'}</option>
+                  <option value="skinType">{language === 'fa' ? 'نوع پوست' : 'Skin Type'}</option>
+                  <option value="all">{language === 'fa' ? 'همه محصولات' : 'All'}</option>
+                </select>
+                <input
+                  value={newHighlightForm.filterValue}
+                  onChange={(e) => setNewHighlightForm((p) => ({ ...p, filterValue: e.target.value }))}
+                  placeholder="filterValue (e.g. serums)"
+                  dir="ltr"
+                  className="rounded-full glass-panel px-3 py-1.5"
+                />
+                <input
+                  value={newHighlightForm.labelFa}
+                  onChange={(e) => setNewHighlightForm((p) => ({ ...p, labelFa: e.target.value }))}
+                  placeholder="عنوان فارسی"
+                  className="rounded-full glass-panel px-3 py-1.5"
+                />
+                <input
+                  value={newHighlightForm.labelEn}
+                  onChange={(e) => setNewHighlightForm((p) => ({ ...p, labelEn: e.target.value }))}
+                  placeholder="EN Title"
+                  dir="ltr"
+                  className="rounded-full glass-panel px-3 py-1.5"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = `hl-${Date.now()}`;
+                    const labelFa = newHighlightForm.labelFa.trim() || newHighlightForm.labelEn.trim();
+                    const labelEn = newHighlightForm.labelEn.trim() || labelFa;
+                    if (!labelFa) return;
+                    setHighlightsDraft((prev) => [
+                      ...prev,
+                      {
+                        id,
+                        filterKind: newHighlightForm.filterKind,
+                        filterValue: newHighlightForm.filterValue.trim() || 'all',
+                        labelFa,
+                        labelEn,
+                        imageUrl: newHighlightForm.imageUrl || DEFAULT_PRODUCT_IMAGE,
+                        enabled: true,
+                      },
+                    ]);
+                    setNewHighlightForm((p) => ({ ...p, labelFa: '', labelEn: '', imageUrl: '' }));
+                  }}
+                  className="min-h-[34px] rounded-full bg-gradient-to-r from-[#DF6B92] to-[#EE8FAD] text-white font-bold cursor-pointer"
+                >
+                  + {language === 'fa' ? 'افزودن هایلایت' : 'Add Highlight'}
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <img
+                  src={newHighlightForm.imageUrl || DEFAULT_PRODUCT_IMAGE}
+                  alt="Preview"
+                  className="w-9 h-9 rounded-full object-cover border border-[#E27396]/40 shrink-0"
+                />
+                <input
+                  value={newHighlightForm.imageUrl}
+                  onChange={(e) => setNewHighlightForm((p) => ({ ...p, imageUrl: e.target.value }))}
+                  placeholder={
+                    language === 'fa' ? 'لینک عکس هایلایت جدید (اختیاری)' : 'New highlight image URL (optional)'
+                  }
+                  dir="ltr"
+                  className="flex-1 min-w-[180px] rounded-full glass-panel px-3 py-1.5 text-[11px]"
+                />
+                <label className="min-h-[30px] px-3 rounded-full glass-panel text-[11px] font-bold flex items-center gap-1.5 cursor-pointer hover:opacity-90">
+                  <ImagePlus className="w-3.5 h-3.5 text-[#C8537A] dark:text-[#F2A0BA]" />
+                  {language === 'fa' ? 'انتخاب / آپلود عکس' : 'Upload Photo'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    disabled={uploadingImage}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.currentTarget.value = '';
+                      if (!file) return;
+                      void uploadProductImageFile(
+                        file,
+                        (url) => setNewHighlightForm((p) => ({ ...p, imageUrl: url })),
+                        {
+                          fa: 'عکس هایلایت جدید آپلود شد',
+                          en: 'New highlight photo uploaded',
+                        }
+                      );
+                    }}
+                  />
+                </label>
+              </div>
             </div>
           </div>
 
@@ -5959,7 +6186,7 @@ KAVENEGAR_STATUS_TEMPLATE=`;
                             .replace(/[^A-Z0-9_-]/g, ''),
                         }))
                       }
-                      placeholder="e.g. BEAUTYT20"
+                      placeholder="e.g. CAFEBIOTY20"
                       className="flex-1 min-w-0 rounded-full glass-sub px-4 py-2.5 outline-none font-mono font-bold uppercase"
                     />
                     <button
@@ -7062,9 +7289,13 @@ KAVENEGAR_STATUS_TEMPLATE=`;
         </section>
       )}
 
+      {/* ================= TAB: ACCOUNTING & REVENUE ================= */}
+      {activeTab === 'accounting' && <AdminAccountingPanel />}
+
       {/* ================= TAB 6: SETTINGS & HOST KEYS ================= */}
       {activeTab === 'settings' && (
         <div className="space-y-6">
+          <AdminCommercePanels />
           {/* Admin Credentials Rotation */}
           <section className="rounded-3xl glass-panel p-5 sm:p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">

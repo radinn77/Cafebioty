@@ -363,7 +363,7 @@ export const ProfilePage: React.FC = () => {
         kind: 'wallet',
         authority: res.authority,
         amountIrr: res.amountIrr,
-        title: language === 'fa' ? 'شارژ کیف پول Cafe Beauty' : 'Cafe Beauty Wallet Top-Up',
+        title: language === 'fa' ? 'شارژ کیف پول cafebioty' : 'cafebioty Wallet Top-Up',
         mode: res.mode,
         paymentUrl: res.paymentUrl,
       });
@@ -513,7 +513,7 @@ export const ProfilePage: React.FC = () => {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `beautyt-export-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `cafebioty-export-${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
       URL.revokeObjectURL(url);
     } catch (err: unknown) {
@@ -562,7 +562,7 @@ export const ProfilePage: React.FC = () => {
           <UserAvatar
             avatarUrl={dbUser?.avatarUrl}
             settings={dbUser?.avatarSettings}
-            alt={dbUser?.displayName || 'Cafe Beauty Member'}
+            alt={dbUser?.displayName || 'cafebioty Member'}
             size="xl"
             editable
             editLabel={language === 'fa' ? 'انتخاب یا ویرایش عکس پروفایل' : 'Edit profile photo'}
@@ -570,7 +570,7 @@ export const ProfilePage: React.FC = () => {
           />
           <div>
             <h1 className="font-display text-2xl sm:text-3xl font-extrabold">
-              {dbUser?.displayName || (language === 'fa' ? 'کاربر Cafe Beauty' : 'Cafe Beauty Member')}
+              {dbUser?.displayName || (language === 'fa' ? 'کاربر cafebioty' : 'cafebioty Member')}
             </h1>
             <div className="flex flex-wrap items-center gap-2 mt-0.5">
               <p className="text-xs sm:text-sm text-[var(--text-muted)]" dir="ltr">
@@ -1383,7 +1383,7 @@ export const ProfilePage: React.FC = () => {
               <UserAvatar
                 avatarUrl={dbUser?.avatarUrl}
                 settings={dbUser?.avatarSettings}
-                alt={dbUser?.displayName || 'Cafe Beauty Member'}
+                alt={dbUser?.displayName || 'cafebioty Member'}
                 size="lg"
                 editable
                 onClick={() => setAvatarModalOpen(true)}

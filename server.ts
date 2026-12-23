@@ -11,6 +11,9 @@ import { and, asc, count, desc, eq, gte, inArray, isNull, lt, ne, or, sql } from
 import { z } from 'zod';
 import { createPool, db } from './src/db/index.ts';
 import {
+  accountingEntries,
+  accountingIntegrationConfig,
+  accountingSyncLogs,
   adminAccessConfig,
   aiChatMessages,
   aiUsageLogs,
@@ -19,26 +22,34 @@ import {
   cartItems,
   communityReplies,
   communityTopics,
+  inventoryMovements,
+  orderFinancialSnapshots,
+  orderStatusHistory,
   orders,
   otpCodes,
   productReviews,
   products,
   promoCodes,
+  refillTrackers,
   reminders,
   routineLogs,
   routineSteps,
   routines,
   savedAddresses,
   scientificIngredients,
+  shippingRules,
   skinJourneyEntries,
   skinProfiles,
   skinProgressCheckins,
   skinTrackingStates,
+  smsDeliveryLogs,
+  storeSettings,
   storefrontConfig,
   topicVotes,
   users,
   walletTransactions,
   wishlists,
+  type StoreOperationalSettings,
   type UserAvatarSettings,
 } from './src/db/schema.ts';
 import {
@@ -54,6 +65,14 @@ import { ensureDatabaseSeeded } from './src/db/seed.ts';
 import { normalizeAvatarSettings } from './src/lib/avatar.ts';
 import { applyProductDiscount } from './src/lib/pricing.ts';
 import { computeBaseShippingFeeIrr, evaluatePromoForCart } from './src/lib/promo.ts';
+import {
+  ORDER_STATUS_META,
+  SHIPPING_METHODS,
+  calculateShippingQuote,
+  canTransitionOrderStatus,
+  getOrderStatusLabelFa,
+  isValidOrderStatus,
+} from './src/lib/orderWorkflow.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import {
   AuthRequest,
@@ -72,10 +91,40 @@ import {
 import {
   checkKavenegarAccount,
   isKavenegarConfigured,
-  sendKavenegarOrderConfirmedSms,
-  sendKavenegarOrderStatusSms,
   sendKavenegarOtpSms,
 } from './server/services/kavenegar.ts';
+import {
+  getCarrierStatuses,
+  submitShipmentToCarrier,
+  syncShipmentStatusFromCarrier,
+  type CarrierProvider,
+} from './server/services/postalCarrier.ts';
+import {
+  attemptSendSmsLog,
+  enqueueAdminNewOrderSms,
+  enqueueCustomerOrderSms,
+  retryDueSmsLogs,
+} from './server/services/smsDispatcher.ts';
+import {
+  calculateSmartRefill,
+  computeAccountingSummary,
+  computeProductSalesAnalytics,
+  computeProfitReport,
+  findSmartProducts,
+  optimizeRoutineDeterministically,
+  type ReportPeriod,
+} from './server/services/commerceEngine.ts';
+import {
+  DEFAULT_ACCOUNTING_INTEGRATION,
+  buildEntryAccountingPayload,
+  buildOrderAccountingPayload,
+  getAccountingConnectorStatuses,
+  pushEntryToExternalAccounting,
+  pushOrderToExternalAccounting,
+  testAccountingConnection,
+  type AccountingIntegrationSettings,
+  type AccountingProvider,
+} from './server/services/externalAccounting.ts';
 import {
   evaluateDeterministicSafetyAndProducts,
   evaluateProductSafetyFit,
@@ -348,7 +397,7 @@ app.get('/api/health', async (_req, res) => {
 
   const payload = {
     status: dbConnected ? 'ok' : 'degraded',
-    service: 'beautyt',
+    service: 'cafebioty',
     timestamp: new Date().toISOString(),
     db: dbConnected ? 'connected' : 'error',
     dbLatencyMs: Date.now() - started,
@@ -873,9 +922,10 @@ app.post('/api/products/:id/reviews', requireAuth, async (req: AuthRequest, res)
       req.dbUser!.displayName?.trim() ||
       (req.dbUser!.email &&
       !req.dbUser!.email.endsWith('@beautyt.local') &&
-      !req.dbUser!.email.endsWith('@cafebeauty.local')
+      !req.dbUser!.email.endsWith('@cafebeauty.local') &&
+      !req.dbUser!.email.endsWith('@cafebioty.local')
         ? req.dbUser!.email.split('@')[0]
-        : 'Cafe Beauty Member');
+        : 'cafebioty Member');
 
     const [created] = await db
       .insert(productReviews)
@@ -1333,9 +1383,10 @@ app.post('/api/topics', requireAuth, async (req: AuthRequest, res) => {
       req.dbUser!.displayName?.trim() ||
       (req.dbUser!.email &&
       !req.dbUser!.email.endsWith('@beautyt.local') &&
-      !req.dbUser!.email.endsWith('@cafebeauty.local')
+      !req.dbUser!.email.endsWith('@cafebeauty.local') &&
+      !req.dbUser!.email.endsWith('@cafebioty.local')
         ? req.dbUser!.email.split('@')[0]
-        : 'Cafe Beauty Member');
+        : 'cafebioty Member');
 
     const [created] = await db
       .insert(communityTopics)
@@ -1408,9 +1459,10 @@ app.post('/api/topics/:id/replies', requireAuth, async (req: AuthRequest, res) =
       req.dbUser!.displayName?.trim() ||
       (req.dbUser!.email &&
       !req.dbUser!.email.endsWith('@beautyt.local') &&
-      !req.dbUser!.email.endsWith('@cafebeauty.local')
+      !req.dbUser!.email.endsWith('@cafebeauty.local') &&
+      !req.dbUser!.email.endsWith('@cafebioty.local')
         ? req.dbUser!.email.split('@')[0]
-        : 'Cafe Beauty Member');
+        : 'cafebioty Member');
 
     const [created] = await db
       .insert(communityReplies)
@@ -1920,6 +1972,7 @@ const addressSchema = z.object({
   fullName: z.string().min(2).max(120),
   phone: z.string().min(6).max(30),
   address: z.string().min(5).max(300),
+  province: z.string().max(80).default(''),
   city: z.string().min(2).max(80),
   postalCode: z.string().min(3).max(20),
   isDefault: z.boolean().default(false),
@@ -2425,7 +2478,7 @@ app.post('/api/assessments/generate-routine', requireAuth, aiRateLimit, async (r
       }
 
       aiCopy = {
-        summaryEn: `Your ${tierLabelsEn[profile.routineTier] || 'personalized'} ${uniqueSelectedProducts.length}-product plan is tailored for ${skinEn} skin focusing on ${concernsEnText}. Each step was selected directly from verified in-stock Cafe Beauty formulas matching your safety criteria.`,
+        summaryEn: `Your ${tierLabelsEn[profile.routineTier] || 'personalized'} ${uniqueSelectedProducts.length}-product plan is tailored for ${skinEn} skin focusing on ${concernsEnText}. Each step was selected directly from verified in-stock cafebioty formulas matching your safety criteria.`,
         summaryFa: `روتین ${tierLabelsFa[profile.routineTier] || 'شخصی‌سازی‌شده'} شما با ${uniqueSelectedProducts.length} محصول تاییدشده برای پوست ${skinFa} و با تمرکز بر ${concernsFaText} آماده شد. تمام مراحل بر اساس ایمنی، سازگاری ترکیبات و بودجه انتخاب شده‌اند.`,
         safetyNotesEn: [
           'Introduce one new product every 4–5 days on a small patch before full use, and apply broad-spectrum sunscreen every morning.',
@@ -3122,7 +3175,7 @@ app.post('/api/ai/chat', requireAuth, aiRateLimit, async (req: AuthRequest, res)
       `Active routine: ${ctx.activeRoutineSummary}`,
       `Recent skin journey: ${ctx.journeySummary}`,
       `Weekly skin photo tracking history:\n${ctx.skinTrackingSummary}`,
-      `Available Cafe Beauty Skin & Hair Care Catalog:\n${catalog
+      `Available cafebioty Skin & Hair Care Catalog:\n${catalog
         .map(
           (c) =>
             `- ${c.nameFa} / ${c.nameEn} (${c.brand}, ${c.category}, ${c.priceIrr.toLocaleString()} Toman) | Skin: ${c.skinSuitability.join(',')} | Concerns: ${c.intendedConcerns.join(',')} | Actives: ${c.activeIngredients
@@ -4380,8 +4433,8 @@ app.post('/api/cart', requireAuth, async (req: AuthRequest, res) => {
       .from(products)
       .where(eq(products.id, parsed.data.productId))
       .limit(1);
-    if (!prod || !prod.isAvailable || prod.stock <= 0 || prod.status !== 'active') {
-      return res.status(400).json({ error: 'Product is currently unavailable' });
+    if (!prod || !prod.isAvailable || prod.status !== 'active' || (prod.disablePurchaseOutOfStock && prod.stock <= 0)) {
+      return res.status(400).json({ error: 'این محصول در حال حاضر ناموجود است.' });
     }
 
     const existing = await db
@@ -4925,10 +4978,15 @@ async function finalizeZarinpalTransaction(params: {
       return { alreadyProcessed: true as const };
     }
 
-    const decremented: Array<{ productId: number; quantity: number; prevStock: number; prevVariants: typeof products.$inferSelect.variants }> = [];
+    const decremented: Array<{ productId: number; quantity: number; prevStock: number; prevVariants: typeof products.$inferSelect.variants; productRow: typeof products.$inferSelect }> = [];
     let stockShortage = false;
 
     for (const item of order.items) {
+      const [prodRow] = await trx.select().from(products).where(eq(products.id, item.productId)).limit(1);
+      if (!prodRow) {
+        stockShortage = true;
+        break;
+      }
       const [updatedProd] = await trx
         .update(products)
         .set({
@@ -4957,7 +5015,19 @@ async function finalizeZarinpalTransaction(params: {
         productId: item.productId,
         quantity: item.quantity,
         prevStock: updatedProd.stock + item.quantity,
-        prevVariants: updatedProd.variants,
+        prevVariants: prodRow.variants,
+        productRow: prodRow,
+      });
+
+      await trx.insert(inventoryMovements).values({
+        productId: item.productId,
+        orderId: order.id,
+        movementType: 'sale_decrement',
+        delta: -item.quantity,
+        stockBefore: updatedProd.stock + item.quantity,
+        stockAfter: updatedProd.stock,
+        reason: `کسر موجودی پس از تایید پرداخت سفارش ${order.orderNumber}`,
+        actorUserId: order.userId,
       });
     }
 
@@ -4972,6 +5042,16 @@ async function finalizeZarinpalTransaction(params: {
             variants: rev.prevVariants,
           })
           .where(eq(products.id, rev.productId));
+        await trx.insert(inventoryMovements).values({
+          productId: rev.productId,
+          orderId: order.id,
+          movementType: 'cancel_restore',
+          delta: rev.quantity,
+          stockBefore: rev.prevStock - rev.quantity,
+          stockAfter: rev.prevStock,
+          reason: `بازگشت موجودی به‌دلیل اتمام موجودی همزمان در سفارش ${order.orderNumber}`,
+          actorUserId: order.userId,
+        });
       }
 
       // Safely refund paid Zarinpal amount into user's wallet so funds are never lost
@@ -4980,8 +5060,18 @@ async function finalizeZarinpalTransaction(params: {
 
       await trx
         .update(orders)
-        .set({ paymentStatus: 'failed', status: 'cancelled', zarinpalRefId: refId })
+        .set({ paymentStatus: 'failed', status: 'cancelled', zarinpalRefId: refId, stockRestored: true })
         .where(eq(orders.id, order.id));
+
+      await trx.insert(orderStatusHistory).values({
+        orderId: order.id,
+        fromStatus: order.status,
+        toStatus: 'cancelled',
+        changedByUserId: order.userId,
+        actorRole: 'system',
+        note: 'اتمام موجودی هم‌زمان پس از پرداخت؛ مبلغ به کیف پول مشتری برگشت داده شد.',
+        smsTriggered: false,
+      });
 
       await trx
         .update(users)
@@ -5012,6 +5102,43 @@ async function finalizeZarinpalTransaction(params: {
       return { alreadyProcessed: false as const, stockShortage: true as const };
     }
 
+    // Record immutable financial snapshots using purchase cost at confirmation time
+    const totalSubtotal = Math.max(1, order.subtotalIrr || 0);
+    for (const dec of decremented) {
+      const matchedItem = order.items.find((it) => it.productId === dec.productId);
+      const unitSaleIrr = matchedItem?.unitPriceIrr || dec.productRow.priceIrr || 0;
+      const lineGrossIrr = unitSaleIrr * dec.quantity;
+      const lineDiscountIrr = order.discountIrr > 0 ? Math.round((lineGrossIrr / totalSubtotal) * order.discountIrr) : 0;
+      const unitDiscountIrr = dec.quantity > 0 ? Math.round(lineDiscountIrr / dec.quantity) : 0;
+      const lineRevenueIrr = Math.max(0, lineGrossIrr - lineDiscountIrr);
+      const unitCostIrr = Math.max(0, dec.productRow.purchaseCostIrr || 0);
+      const lineCostIrr = unitCostIrr * dec.quantity;
+      await trx.insert(orderFinancialSnapshots).values({
+        orderId: order.id,
+        productId: dec.productId,
+        productNameFa: matchedItem?.nameFa || dec.productRow.nameFa,
+        productNameEn: matchedItem?.nameEn || dec.productRow.nameEn,
+        category: dec.productRow.category,
+        quantity: dec.quantity,
+        unitCostIrr,
+        unitSaleIrr,
+        unitDiscountIrr,
+        lineRevenueIrr,
+        lineCostIrr,
+        lineGrossProfitIrr: lineRevenueIrr - lineCostIrr,
+      });
+    }
+
+    await trx.insert(orderStatusHistory).values({
+      orderId: order.id,
+      fromStatus: order.status,
+      toStatus: 'confirmed',
+      changedByUserId: order.userId,
+      actorRole: 'system',
+      note: `پرداخت درگاه زرین‌پال تایید شد (کد پیگیری: ${refId})`,
+      smsTriggered: true,
+    });
+
     if (order.promoCode) {
       await trx
         .update(promoCodes)
@@ -5032,7 +5159,35 @@ async function finalizeZarinpalTransaction(params: {
   }
 
   if (newlyConfirmed) {
-    void sendKavenegarOrderConfirmedSms(order.shippingDetails?.phone, order.orderNumber, refId);
+    const opSettings = await getOrInitStoreSettings();
+    void enqueueCustomerOrderSms({
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      phone: order.shippingDetails?.phone,
+      eventType: 'order_confirmed',
+      refId,
+      dedupeSuffix: 'zarinpal',
+    });
+    void maybeAutoSyncOrderToAccounting(order.id, 'confirmed');
+    void enqueueAdminNewOrderSms({
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      createdAt: order.createdAt,
+      customerName: order.shippingDetails?.fullName || '',
+      customerPhone: order.shippingDetails?.phone || '',
+      province: order.province || order.shippingDetails?.province || '',
+      city: order.shippingDetails?.city || '',
+      address: order.shippingDetails?.address || '',
+      postalCode: order.shippingDetails?.postalCode || '',
+      items: order.items,
+      subtotalIrr: order.subtotalIrr,
+      shippingFeeIrr: order.shippingFeeIrr,
+      discountIrr: order.discountIrr,
+      totalIrr: order.totalIrr,
+      paymentMethod: 'zarinpal',
+      adminPhone: opSettings.adminSmsPhone,
+      enabled: opSettings.adminSmsEnabled,
+    });
   }
 
   return {
@@ -5083,7 +5238,7 @@ app.post('/api/wallet/topup', paymentRateLimit, requireAuth, async (req: AuthReq
     const appOrigin = resolveAppOrigin(req);
     const zp = await initiateZarinpalPayment({
       amountIrr,
-      description: `Cafe Beauty Wallet Top-Up (${amountIrr.toLocaleString()} Toman)`,
+      description: `cafebioty Wallet Top-Up (${amountIrr.toLocaleString()} Toman)`,
       callbackUrl: `${appOrigin}/api/payments/zarinpal/callback?kind=wallet`,
       mobile: user.phone,
       email: user.email,
@@ -5138,10 +5293,12 @@ const checkoutSchema = z.object({
   paymentMethod: z.enum(['zarinpal', 'wallet']).default('zarinpal'),
   promoCode: z.string().max(30).optional(),
   saveAddress: z.boolean().optional(),
+  shippingMethod: z.string().trim().max(40).optional(),
   shippingDetails: z.object({
     fullName: z.string().min(2).max(120),
     phone: z.string().min(6).max(30).transform((v) => toEnglishDigits(v)),
     address: z.string().min(5).max(300),
+    province: z.string().max(80).optional().default(''),
     city: z.string().min(2).max(80),
     postalCode: z.string().min(3).max(20).transform((v) => toEnglishDigits(v)),
   }),
@@ -5308,15 +5465,34 @@ app.post('/api/orders', paymentRateLimit, requireAuth, async (req: AuthRequest, 
     }
 
     const storefront = await getOrInitStorefrontConfig();
+    const opSettings = await getOrInitStoreSettings();
+    const activeShippingRules = await getOrInitShippingRules();
     const configShippingFee = storefront.filterConfig.shippingFeeIrr ?? 0;
     const configFreeThreshold = storefront.filterConfig.freeShippingThresholdIrr ?? 0;
+
+    const totalWeightGrams = rows.reduce(
+      (sum, r) => sum + Math.max(50, r.product.weightGrams || 150) * r.item.quantity,
+      0
+    );
+    const shippingMethod = (parsed.data.shippingMethod || 'pishtaz').trim().toLowerCase();
+    const province = (parsed.data.shippingDetails.province || '').trim();
+    const smartQuote = calculateShippingQuote({
+      rules: activeShippingRules,
+      province,
+      city: parsed.data.shippingDetails.city,
+      methodCode: shippingMethod,
+      subtotalIrr,
+      totalWeightGrams,
+      fallbackFeeIrr: configShippingFee,
+      fallbackFreeThresholdIrr: configFreeThreshold,
+    });
 
     const rawPromoCode = parsed.data.promoCode ? toEnglishDigits(parsed.data.promoCode).trim().toUpperCase() : '';
     let appliedPromoRow: typeof promoCodes.$inferSelect | null = null;
     let discountUsd = 0;
     let discountIrr = 0;
-    let shippingFeeIrr = computeBaseShippingFeeIrr(subtotalIrr, configShippingFee, configFreeThreshold);
-    let freeShippingApplied = shippingFeeIrr === 0 && configShippingFee > 0;
+    let shippingFeeIrr = smartQuote.finalShippingIrr;
+    let freeShippingApplied = smartQuote.freeShippingApplied;
     let totalUsd = subtotalUsd + Math.round(shippingFeeIrr / TOMAN_PER_USD_CENT);
     let totalIrr = subtotalIrr + shippingFeeIrr;
 
@@ -5333,8 +5509,8 @@ app.post('/api/orders', paymentRateLimit, requireAuth, async (req: AuthRequest, 
       const evaluation = evaluatePromoForCart({
         promo: foundPromo,
         items: promoItems,
-        shippingFeeIrr: configShippingFee,
-        freeShippingThresholdIrr: configFreeThreshold,
+        shippingFeeIrr: smartQuote.rawShippingIrr,
+        freeShippingThresholdIrr: smartQuote.freeThresholdIrr,
         userCompletedOrdersCount: stats.userCompletedOrdersCount,
         userPromoUsedCount: stats.userPromoUsedCount,
         tomanPerUsdCent: TOMAN_PER_USD_CENT,
@@ -5351,11 +5527,14 @@ app.post('/api/orders', paymentRateLimit, requireAuth, async (req: AuthRequest, 
       totalIrr = evaluation.totalIrr;
     }
 
+    const actualShippingCostIrr = Math.max(0, opSettings.defaultActualShippingShareIrr || smartQuote.rawShippingIrr);
+    const packagingCostIrr = Math.max(0, opSettings.defaultPackagingCostIrr || 0);
+
     totalUsd = Math.max(0, Math.round(totalUsd));
     totalIrr = Math.max(0, Math.round(totalIrr));
 
     // Collision-resistant order number safe for high concurrency across 100k+ users
-    const orderNumber = `BT-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const orderNumber = `CB-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
 
     // Optionally save shipping address to profile
     if (parsed.data.saveAddress) {
@@ -5444,6 +5623,11 @@ app.post('/api/orders', paymentRateLimit, requireAuth, async (req: AuthRequest, 
             subtotalIrr,
             discountIrr,
             shippingFeeIrr,
+            actualShippingCostIrr,
+            packagingCostIrr,
+            totalWeightGrams,
+            shippingMethod,
+            province,
             totalIrr,
             promoCode: appliedPromoRow ? appliedPromoRow.code : null,
             freeShippingApplied,
@@ -5451,12 +5635,70 @@ app.post('/api/orders', paymentRateLimit, requireAuth, async (req: AuthRequest, 
             paymentMethod: 'wallet',
             paymentStatus: 'paid',
             status: 'confirmed',
+            carrierProvider: opSettings.postalCarrierDefault || 'iran_post',
             shippingDetails: {
               ...parsed.data.shippingDetails,
-              stageTimestamps: { confirmed: new Date().toISOString() },
+              province,
+              shippingMethod,
+              stageTimestamps: {
+                awaiting_payment: new Date().toISOString(),
+                confirmed: new Date().toISOString(),
+              },
             },
           })
           .returning();
+
+        // Inventory ledger & financial snapshots for wallet order
+        const safeSub = Math.max(1, subtotalIrr);
+        for (const r of rows) {
+          const discounted = applyProductDiscount(
+            resolveVariantPricing(r.product, r.item.variantLabel).unitPriceUsd,
+            resolveVariantPricing(r.product, r.item.variantLabel).unitPriceIrr,
+            r.product.discountPercent
+          );
+          const lineGrossIrr = discounted.finalIrr * r.item.quantity;
+          const lineDiscountIrr = discountIrr > 0 ? Math.round((lineGrossIrr / safeSub) * discountIrr) : 0;
+          const unitDiscountIrr = r.item.quantity > 0 ? Math.round(lineDiscountIrr / r.item.quantity) : 0;
+          const lineRevenueIrr = Math.max(0, lineGrossIrr - lineDiscountIrr);
+          const unitCostIrr = Math.max(0, r.product.purchaseCostIrr || 0);
+          const lineCostIrr = unitCostIrr * r.item.quantity;
+
+          await tx.insert(inventoryMovements).values({
+            productId: r.product.id,
+            orderId: createdOrder.id,
+            movementType: 'sale_decrement',
+            delta: -r.item.quantity,
+            stockBefore: r.product.stock,
+            stockAfter: Math.max(0, r.product.stock - r.item.quantity),
+            reason: `فروش سفارش ${orderNumber} (کیف پول)`,
+            actorUserId: userId,
+          });
+
+          await tx.insert(orderFinancialSnapshots).values({
+            orderId: createdOrder.id,
+            productId: r.product.id,
+            productNameFa: r.product.nameFa,
+            productNameEn: r.product.nameEn,
+            category: r.product.category,
+            quantity: r.item.quantity,
+            unitCostIrr,
+            unitSaleIrr: discounted.finalIrr,
+            unitDiscountIrr,
+            lineRevenueIrr,
+            lineCostIrr,
+            lineGrossProfitIrr: lineRevenueIrr - lineCostIrr,
+          });
+        }
+
+        await tx.insert(orderStatusHistory).values({
+          orderId: createdOrder.id,
+          fromStatus: 'awaiting_payment',
+          toStatus: 'confirmed',
+          changedByUserId: userId,
+          actorRole: 'system',
+          note: 'پرداخت سفارش از کیف پول با موفقیت انجام شد.',
+          smsTriggered: true,
+        });
 
         await tx.insert(walletTransactions).values({
           userId,
@@ -5479,7 +5721,33 @@ app.post('/api/orders', paymentRateLimit, requireAuth, async (req: AuthRequest, 
       }
       invalidateCatalogCaches();
       invalidateProductEngagementCache();
-      void sendKavenegarOrderConfirmedSms(parsed.data.shippingDetails.phone, paidResult.order.orderNumber);
+      void enqueueCustomerOrderSms({
+        orderId: paidResult.order.id,
+        orderNumber: paidResult.order.orderNumber,
+        phone: parsed.data.shippingDetails.phone,
+        eventType: 'order_confirmed',
+        dedupeSuffix: 'wallet',
+      });
+      void maybeAutoSyncOrderToAccounting(paidResult.order.id, 'confirmed');
+      void enqueueAdminNewOrderSms({
+        orderId: paidResult.order.id,
+        orderNumber: paidResult.order.orderNumber,
+        createdAt: paidResult.order.createdAt,
+        customerName: parsed.data.shippingDetails.fullName,
+        customerPhone: parsed.data.shippingDetails.phone,
+        province,
+        city: parsed.data.shippingDetails.city,
+        address: parsed.data.shippingDetails.address,
+        postalCode: parsed.data.shippingDetails.postalCode,
+        items: orderItems,
+        subtotalIrr,
+        shippingFeeIrr,
+        discountIrr,
+        totalIrr,
+        paymentMethod: 'wallet',
+        adminPhone: opSettings.adminSmsPhone,
+        enabled: opSettings.adminSmsEnabled,
+      });
       return res.json({ order: paidResult.order, requiresGateway: false });
     }
 
@@ -5488,7 +5756,7 @@ app.post('/api/orders', paymentRateLimit, requireAuth, async (req: AuthRequest, 
     const appOrigin = resolveAppOrigin(req);
     const zp = await initiateZarinpalPayment({
       amountIrr: payableIrr,
-      description: `سفارش Cafe Beauty شماره ${orderNumber}`,
+      description: `سفارش cafebioty شماره ${orderNumber}`,
       callbackUrl: `${appOrigin}/api/payments/zarinpal/callback?kind=order`,
       mobile: parsed.data.shippingDetails.phone,
       email: req.dbUser!.email,
@@ -5506,6 +5774,11 @@ app.post('/api/orders', paymentRateLimit, requireAuth, async (req: AuthRequest, 
         subtotalIrr,
         discountIrr,
         shippingFeeIrr,
+        actualShippingCostIrr,
+        packagingCostIrr,
+        totalWeightGrams,
+        shippingMethod,
+        province,
         totalIrr: payableIrr,
         promoCode: appliedPromoRow ? appliedPromoRow.code : null,
         freeShippingApplied,
@@ -5514,9 +5787,25 @@ app.post('/api/orders', paymentRateLimit, requireAuth, async (req: AuthRequest, 
         paymentStatus: 'pending',
         zarinpalAuthority: zp.authority,
         status: 'awaiting_payment',
-        shippingDetails: parsed.data.shippingDetails,
+        carrierProvider: opSettings.postalCarrierDefault || 'iran_post',
+        shippingDetails: {
+          ...parsed.data.shippingDetails,
+          province,
+          shippingMethod,
+          stageTimestamps: { awaiting_payment: new Date().toISOString() },
+        },
       })
       .returning();
+
+    await db.insert(orderStatusHistory).values({
+      orderId: createdOrder.id,
+      fromStatus: 'awaiting_payment',
+      toStatus: 'awaiting_payment',
+      changedByUserId: userId,
+      actorRole: 'customer',
+      note: 'ثبت اولیه سفارش و انتقال به درگاه پرداخت زرین‌پال',
+      smsTriggered: false,
+    });
 
     res.json({
       order: createdOrder,
@@ -5570,7 +5859,7 @@ app.post('/api/orders/:id/retry-payment', paymentRateLimit, requireAuth, async (
     const appOrigin = resolveAppOrigin(req);
     const zp = await initiateZarinpalPayment({
       amountIrr: payableIrr,
-      description: `پرداخت مجدد سفارش Cafe Beauty شماره ${order.orderNumber}`,
+      description: `پرداخت مجدد سفارش cafebioty شماره ${order.orderNumber}`,
       callbackUrl: `${appOrigin}/api/payments/zarinpal/callback?kind=order`,
       mobile: order.shippingDetails?.phone || req.dbUser!.phone,
       email: req.dbUser!.email,
@@ -6381,8 +6670,13 @@ const adminProductSchema = z.object({
   imageUrl: z.string().min(1).max(1500).refine(isSafeImageUrl, 'Invalid image URL'),
   priceUsd: z.number().int().min(0),
   priceIrr: z.number().int().min(0),
+  purchaseCostIrr: z.number().int().min(0).optional(),
   discountPercent: z.number().int().min(0).max(95).default(0),
   stock: z.number().int().min(0),
+  lowStockThreshold: z.number().int().min(0).max(500).optional(),
+  weightGrams: z.number().int().min(1).max(50000).optional(),
+  volumeMl: z.number().int().min(1).max(10000).optional(),
+  disablePurchaseOutOfStock: z.boolean().optional(),
   isAvailable: z.boolean().default(true),
   status: z.enum(['active', 'draft', 'archived']).default('active'),
   skinSuitability: z.array(z.string()).default(['normal', 'combination']),
@@ -7230,15 +7524,34 @@ app.patch('/api/admin/orders/:id', requireAdmin, async (req: AuthRequest, res) =
   const id = Number(req.params.id);
   const parsed = z
     .object({
-      status: z.enum(['awaiting_payment', 'confirmed', 'preparing', 'shipped', 'delivered', 'cancelled']).optional(),
+      status: z
+        .enum([
+          'awaiting_payment',
+          'confirmed',
+          'preparing',
+          'handed_to_carrier',
+          'shipped',
+          'out_for_delivery',
+          'delivered',
+          'cancelled',
+          'returned',
+        ])
+        .optional(),
       paymentStatus: z.enum(['pending', 'paid', 'failed']).optional(),
-      trackingCode: z.string().trim().max(48).optional(),
+      trackingCode: z.string().trim().max(64).optional(),
+      carrierProvider: z.enum(['iran_post', 'tipax', 'manual']).optional(),
+      adminNote: z.string().max(1000).optional(),
+      historyNote: z.string().max(500).optional(),
     })
     .safeParse(req.body);
   if (
     !Number.isInteger(id) ||
     !parsed.success ||
-    (!parsed.data.status && !parsed.data.paymentStatus && parsed.data.trackingCode === undefined)
+    (!parsed.data.status &&
+      !parsed.data.paymentStatus &&
+      parsed.data.trackingCode === undefined &&
+      parsed.data.carrierProvider === undefined &&
+      parsed.data.adminNote === undefined)
   ) {
     return res.status(400).json({ error: 'Invalid order update' });
   }
@@ -7252,9 +7565,20 @@ app.patch('/api/admin/orders/:id', requireAdmin, async (req: AuthRequest, res) =
         ? 'confirmed'
         : undefined);
 
-    const patchData: Record<string, unknown> = {};
-    if (nextStatus) patchData.status = nextStatus;
-    if (parsed.data.paymentStatus) patchData.paymentStatus = parsed.data.paymentStatus;
+    if (nextStatus && nextStatus !== existing.status && !canTransitionOrderStatus(existing.status, nextStatus)) {
+      return res.status(400).json({
+        error: `تغییر وضعیت از «${getOrderStatusLabelFa(existing.status)}» به «${getOrderStatusLabelFa(nextStatus)}» مجاز نیست.`,
+      });
+    }
+
+    const opSettings = await getOrInitStoreSettings();
+    const shouldRestoreStock =
+      Boolean(nextStatus) &&
+      nextStatus !== existing.status &&
+      !existing.stockRestored &&
+      existing.paymentStatus === 'paid' &&
+      ((nextStatus === 'cancelled' && opSettings.autoRestoreStockOnCancel) ||
+        (nextStatus === 'returned' && opSettings.autoRestoreStockOnReturn));
 
     const existingShipping = existing.shippingDetails || {
       fullName: '',
@@ -7264,7 +7588,7 @@ app.patch('/api/admin/orders/:id', requireAdmin, async (req: AuthRequest, res) =
       postalCode: '',
     };
     const nextStageTimestamps = { ...(existingShipping.stageTimestamps || {}) };
-    if (nextStatus) {
+    if (nextStatus && nextStatus !== existing.status) {
       nextStageTimestamps[nextStatus] = new Date().toISOString();
     }
     const nextTrackingCode =
@@ -7272,22 +7596,102 @@ app.patch('/api/admin/orders/:id', requireAdmin, async (req: AuthRequest, res) =
         ? parsed.data.trackingCode.trim()
         : existingShipping.trackingCode;
 
-    patchData.shippingDetails = {
-      ...existingShipping,
-      ...(nextTrackingCode ? { trackingCode: nextTrackingCode } : {}),
-      ...(parsed.data.trackingCode === '' ? { trackingCode: undefined } : {}),
-      stageTimestamps: nextStageTimestamps,
+    const patchData: Record<string, unknown> = {
+      shippingDetails: {
+        ...existingShipping,
+        ...(nextTrackingCode ? { trackingCode: nextTrackingCode } : {}),
+        ...(parsed.data.trackingCode === '' ? { trackingCode: undefined } : {}),
+        stageTimestamps: nextStageTimestamps,
+      },
     };
-
-    const [updated] = await db
-      .update(orders)
-      .set(patchData)
-      .where(eq(orders.id, id))
-      .returning();
-    if (!updated) return res.status(404).json({ error: 'Order not found' });
-    if (nextStatus) {
-      void sendKavenegarOrderStatusSms(updated.shippingDetails?.phone, updated.orderNumber, nextStatus);
+    if (nextStatus) patchData.status = nextStatus;
+    if (parsed.data.paymentStatus) patchData.paymentStatus = parsed.data.paymentStatus;
+    if (parsed.data.carrierProvider) patchData.carrierProvider = parsed.data.carrierProvider;
+    if (parsed.data.trackingCode !== undefined) {
+      patchData.carrierTrackingCode = nextTrackingCode || null;
     }
+    if (parsed.data.adminNote !== undefined) patchData.adminNote = parsed.data.adminNote.trim();
+    if (shouldRestoreStock) patchData.stockRestored = true;
+
+    const updated = await db.transaction(async (trx) => {
+      if (shouldRestoreStock) {
+        for (const item of existing.items || []) {
+          const [prod] = await trx.select().from(products).where(eq(products.id, item.productId)).limit(1);
+          if (!prod) continue;
+          const nextStock = prod.stock + item.quantity;
+          const nextVariants =
+            prod.variants.length > 0
+              ? prod.variants.map((v, i) => (i === 0 ? { ...v, stock: nextStock } : v))
+              : prod.variants;
+          await trx
+            .update(products)
+            .set({ stock: nextStock, isAvailable: nextStock > 0, variants: nextVariants })
+            .where(eq(products.id, prod.id));
+          await trx.insert(inventoryMovements).values({
+            productId: prod.id,
+            orderId: existing.id,
+            movementType: nextStatus === 'returned' ? 'return_restore' : 'cancel_restore',
+            delta: item.quantity,
+            stockBefore: prod.stock,
+            stockAfter: nextStock,
+            reason:
+              nextStatus === 'returned'
+                ? `بازگشت موجودی مرجوعی سفارش ${existing.orderNumber}`
+                : `بازگشت موجودی لغو سفارش ${existing.orderNumber}`,
+            actorUserId: req.dbUser?.id ?? null,
+          });
+        }
+      }
+
+      const [row] = await trx.update(orders).set(patchData).where(eq(orders.id, id)).returning();
+      if (row && nextStatus && nextStatus !== existing.status) {
+        const smsImportant = isValidOrderStatus(nextStatus) ? ORDER_STATUS_META[nextStatus].smsImportant : false;
+        await trx.insert(orderStatusHistory).values({
+          orderId: row.id,
+          fromStatus: existing.status,
+          toStatus: nextStatus,
+          changedByUserId: req.dbUser?.id ?? null,
+          actorRole: 'admin',
+          note: (parsed.data.historyNote || parsed.data.adminNote || '').trim(),
+          smsTriggered: smsImportant,
+        });
+      }
+      return row;
+    });
+
+    if (!updated) return res.status(404).json({ error: 'Order not found' });
+    if (shouldRestoreStock) invalidateCatalogCaches();
+
+    if (nextStatus && nextStatus !== existing.status && isValidOrderStatus(nextStatus) && ORDER_STATUS_META[nextStatus].smsImportant) {
+      void enqueueCustomerOrderSms({
+        orderId: updated.id,
+        orderNumber: updated.orderNumber,
+        phone: updated.shippingDetails?.phone,
+        eventType: 'status_change',
+        status: nextStatus,
+        trackingCode: nextTrackingCode || undefined,
+        dedupeSuffix: `${nextStatus}:${Date.now()}`,
+      });
+    } else if (
+      parsed.data.trackingCode !== undefined &&
+      nextTrackingCode &&
+      nextTrackingCode !== existing.carrierTrackingCode &&
+      nextTrackingCode !== existing.shippingDetails?.trackingCode
+    ) {
+      void enqueueCustomerOrderSms({
+        orderId: updated.id,
+        orderNumber: updated.orderNumber,
+        phone: updated.shippingDetails?.phone,
+        eventType: 'tracking_code',
+        trackingCode: nextTrackingCode,
+        dedupeSuffix: nextTrackingCode,
+      });
+    }
+
+    if (nextStatus && nextStatus !== existing.status && (nextStatus === 'confirmed' || nextStatus === 'delivered')) {
+      void maybeAutoSyncOrderToAccounting(updated.id, nextStatus);
+    }
+
     res.json(updated);
   } catch (error) {
     console.error('Admin update order error:', error);
@@ -7438,7 +7842,7 @@ app.post('/api/admin/science', requireAdmin, async (req: AuthRequest, res) => {
         ...parsed.data,
         references: [
           {
-            source: 'Cafe Beauty Clinical Review',
+            source: 'cafebioty Clinical Review',
             title: parsed.data.nameEn,
             year: new Date().getFullYear(),
           },
@@ -7697,6 +8101,1601 @@ app.delete('/api/admin/promos/:id', requireAdmin, async (req: AuthRequest, res) 
   }
 });
 
+// =========================================================================
+// cafebioty Operational Commerce & Smart Beauty APIs (Single-Vendor)
+// =========================================================================
+
+const DEFAULT_STORE_OPERATIONAL_SETTINGS: StoreOperationalSettings = {
+  adminSmsEnabled: false,
+  adminSmsPhone: '',
+  defaultPackagingCostIrr: 0,
+  defaultActualShippingShareIrr: 0,
+  activeShippingMethods: ['pishtaz', 'special', 'tipax', 'express_city'],
+  postalCarrierDefault: 'iran_post',
+  autoRestoreStockOnCancel: true,
+  autoRestoreStockOnReturn: false,
+};
+
+async function getOrInitStoreSettings(): Promise<StoreOperationalSettings> {
+  try {
+    const [row] = await db.select().from(storeSettings).where(eq(storeSettings.key, 'default')).limit(1);
+    if (row) return { ...DEFAULT_STORE_OPERATIONAL_SETTINGS, ...(row.config || {}) };
+    const [inserted] = await db
+      .insert(storeSettings)
+      .values({ key: 'default', config: DEFAULT_STORE_OPERATIONAL_SETTINGS })
+      .onConflictDoNothing({ target: storeSettings.key })
+      .returning();
+    return inserted ? { ...DEFAULT_STORE_OPERATIONAL_SETTINGS, ...(inserted.config || {}) } : DEFAULT_STORE_OPERATIONAL_SETTINGS;
+  } catch {
+    return DEFAULT_STORE_OPERATIONAL_SETTINGS;
+  }
+}
+
+async function getOrInitShippingRules() {
+  const existing = await db.select().from(shippingRules).orderBy(asc(shippingRules.sortOrder), asc(shippingRules.id));
+  if (existing.length > 0) return existing;
+  const defaults = [
+    {
+      nameFa: 'پست پیشتاز سراسری',
+      nameEn: 'Nationwide Pishtaz Post',
+      methodCode: 'pishtaz',
+      province: '',
+      city: '',
+      baseFeeIrr: 65000,
+      perKgFeeIrr: 25000,
+      freeThresholdIrr: 2000000,
+      estimatedDaysFa: '۲ تا ۴ روز کاری',
+      estimatedDaysEn: '2-4 business days',
+      isActive: true,
+      isDefault: true,
+      sortOrder: 1,
+    },
+    {
+      nameFa: 'پست ویژه',
+      nameEn: 'Special Express Post',
+      methodCode: 'special',
+      province: '',
+      city: '',
+      baseFeeIrr: 95000,
+      perKgFeeIrr: 35000,
+      freeThresholdIrr: 0,
+      estimatedDaysFa: '۱ تا ۲ روز کاری',
+      estimatedDaysEn: '1-2 business days',
+      isActive: true,
+      isDefault: true,
+      sortOrder: 2,
+    },
+    {
+      nameFa: 'تیپاکس',
+      nameEn: 'Tipax Courier',
+      methodCode: 'tipax',
+      province: '',
+      city: '',
+      baseFeeIrr: 110000,
+      perKgFeeIrr: 40000,
+      freeThresholdIrr: 0,
+      estimatedDaysFa: '۱ تا ۳ روز کاری',
+      estimatedDaysEn: '1-3 business days',
+      isActive: true,
+      isDefault: true,
+      sortOrder: 3,
+    },
+    {
+      nameFa: 'پیک شهری',
+      nameEn: 'Same-Day City Courier',
+      methodCode: 'express_city',
+      province: '',
+      city: '',
+      baseFeeIrr: 85000,
+      perKgFeeIrr: 0,
+      freeThresholdIrr: 2500000,
+      estimatedDaysFa: 'همان روز کاری',
+      estimatedDaysEn: 'Same business day',
+      isActive: true,
+      isDefault: true,
+      sortOrder: 4,
+    },
+  ];
+  await db.insert(shippingRules).values(defaults);
+  return db.select().from(shippingRules).orderBy(asc(shippingRules.sortOrder), asc(shippingRules.id));
+}
+
+// Public shipping options & quote calculator
+app.get('/api/shipping/options', async (_req, res) => {
+  try {
+    const [rules, settings] = await Promise.all([getOrInitShippingRules(), getOrInitStoreSettings()]);
+    const enabledMethods = SHIPPING_METHODS.filter((m) => settings.activeShippingMethods.includes(m.code));
+    res.json({ methods: enabledMethods, rules: rules.filter((r) => r.isActive) });
+  } catch (error) {
+    console.error('Shipping options error:', error);
+    res.status(500).json({ error: 'Failed to load shipping options' });
+  }
+});
+
+app.post('/api/shipping/quote', optionalAuth, async (req: AuthRequest, res) => {
+  const parsed = z
+    .object({
+      province: z.string().max(80).optional().default(''),
+      city: z.string().max(80).optional().default(''),
+      methodCode: z.string().max(40).optional(),
+      subtotalIrr: z.number().min(0).optional(),
+      totalWeightGrams: z.number().min(0).optional(),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid shipping quote request' });
+
+  try {
+    const [rules, settings, storefront] = await Promise.all([
+      getOrInitShippingRules(),
+      getOrInitStoreSettings(),
+      getOrInitStorefrontConfig(),
+    ]);
+
+    let subtotalIrr = parsed.data.subtotalIrr ?? 0;
+    let totalWeightGrams = parsed.data.totalWeightGrams ?? 0;
+
+    if (req.dbUser && (parsed.data.subtotalIrr === undefined || parsed.data.totalWeightGrams === undefined)) {
+      const cartRows = await db
+        .select({ item: cartItems, product: products })
+        .from(cartItems)
+        .innerJoin(products, eq(cartItems.productId, products.id))
+        .where(eq(cartItems.userId, req.dbUser.id));
+      if (cartRows.length > 0) {
+        if (parsed.data.subtotalIrr === undefined) {
+          subtotalIrr = cartRows.reduce((sum, r) => {
+            const vp = resolveVariantPricing(r.product, r.item.variantLabel);
+            const disc = applyProductDiscount(vp.unitPriceUsd, vp.unitPriceIrr, r.product.discountPercent);
+            return sum + disc.finalIrr * r.item.quantity;
+          }, 0);
+        }
+        if (parsed.data.totalWeightGrams === undefined) {
+          totalWeightGrams = cartRows.reduce(
+            (sum, r) => sum + Math.max(50, r.product.weightGrams || 150) * r.item.quantity,
+            0
+          );
+        }
+      }
+    }
+
+    const activeCodes = settings.activeShippingMethods.length > 0 ? settings.activeShippingMethods : ['pishtaz'];
+    const quotes = activeCodes.map((code) =>
+      calculateShippingQuote({
+        rules,
+        province: parsed.data.province,
+        city: parsed.data.city,
+        methodCode: code,
+        subtotalIrr,
+        totalWeightGrams,
+        fallbackFeeIrr: storefront.filterConfig.shippingFeeIrr ?? 65000,
+        fallbackFreeThresholdIrr: storefront.filterConfig.freeShippingThresholdIrr ?? 0,
+      })
+    );
+    const selected = parsed.data.methodCode
+      ? quotes.find((q) => q.methodCode === parsed.data.methodCode) || quotes[0]
+      : quotes[0];
+
+    res.json({ selected, quotes, subtotalIrr, totalWeightGrams });
+  } catch (error) {
+    console.error('Shipping quote error:', error);
+    res.status(500).json({ error: 'Failed to calculate shipping quote' });
+  }
+});
+
+// Order status history (customer + admin)
+app.get('/api/orders/:id/history', requireAuth, async (req: AuthRequest, res) => {
+  const orderId = Number(req.params.id);
+  if (!Number.isInteger(orderId) || orderId <= 0) return res.status(400).json({ error: 'Invalid order ID' });
+  try {
+    const [order] = await db
+      .select({ id: orders.id, userId: orders.userId })
+      .from(orders)
+      .where(eq(orders.id, orderId))
+      .limit(1);
+    if (!order || (order.userId !== req.dbUser!.id && req.dbUser!.role !== 'admin')) {
+      return res.status(404).json({ error: 'Order not found' });
+    }
+    const rows = await db
+      .select()
+      .from(orderStatusHistory)
+      .where(eq(orderStatusHistory.orderId, orderId))
+      .orderBy(asc(orderStatusHistory.createdAt));
+    res.json(rows);
+  } catch (error) {
+    console.error('Order history fetch error:', error);
+    res.status(500).json({ error: 'Failed to load order history' });
+  }
+});
+
+app.get('/api/admin/orders/:id/history', requireAdmin, async (req: AuthRequest, res) => {
+  const orderId = Number(req.params.id);
+  if (!Number.isInteger(orderId) || orderId <= 0) return res.status(400).json({ error: 'Invalid order ID' });
+  try {
+    const rows = await db
+      .select()
+      .from(orderStatusHistory)
+      .where(eq(orderStatusHistory.orderId, orderId))
+      .orderBy(desc(orderStatusHistory.createdAt));
+    res.json(rows);
+  } catch (error) {
+    console.error('Admin order history error:', error);
+    res.status(500).json({ error: 'Failed to load order history' });
+  }
+});
+
+// Admin Store Operational Settings
+app.get('/api/admin/store-settings', requireAdmin, async (_req: AuthRequest, res) => {
+  try {
+    const config = await getOrInitStoreSettings();
+    res.json({ config, smsConfigured: isKavenegarConfigured(), carriers: getCarrierStatuses() });
+  } catch (error) {
+    console.error('Get store settings error:', error);
+    res.status(500).json({ error: 'Failed to load store settings' });
+  }
+});
+
+app.put('/api/admin/store-settings', requireAdmin, async (req: AuthRequest, res) => {
+  const parsed = z
+    .object({
+      adminSmsEnabled: z.boolean().optional(),
+      adminSmsPhone: z.string().max(24).optional(),
+      defaultPackagingCostIrr: z.number().int().min(0).max(50_000_000).optional(),
+      defaultActualShippingShareIrr: z.number().int().min(0).max(50_000_000).optional(),
+      activeShippingMethods: z.array(z.string().max(40)).min(1).max(10).optional(),
+      postalCarrierDefault: z.enum(['iran_post', 'tipax', 'manual']).optional(),
+      autoRestoreStockOnCancel: z.boolean().optional(),
+      autoRestoreStockOnReturn: z.boolean().optional(),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid settings payload' });
+
+  try {
+    const current = await getOrInitStoreSettings();
+    const nextConfig: StoreOperationalSettings = {
+      ...current,
+      ...parsed.data,
+      adminSmsPhone:
+        parsed.data.adminSmsPhone !== undefined
+          ? toEnglishDigits(parsed.data.adminSmsPhone).trim()
+          : current.adminSmsPhone,
+    };
+    const [existing] = await db.select().from(storeSettings).where(eq(storeSettings.key, 'default')).limit(1);
+    if (existing) {
+      await db
+        .update(storeSettings)
+        .set({ config: nextConfig, updatedByUserId: req.dbUser?.id ?? null, updatedAt: new Date() })
+        .where(eq(storeSettings.id, existing.id));
+    } else {
+      await db
+        .insert(storeSettings)
+        .values({ key: 'default', config: nextConfig, updatedByUserId: req.dbUser?.id ?? null });
+    }
+    res.json({ config: nextConfig });
+  } catch (error) {
+    console.error('Update store settings error:', error);
+    res.status(500).json({ error: 'Failed to save store settings' });
+  }
+});
+
+// Admin Shipping Rules CRUD
+const shippingRuleSchema = z.object({
+  nameFa: z.string().trim().min(2).max(120),
+  nameEn: z.string().trim().min(1).max(120).optional().default(''),
+  methodCode: z.string().trim().min(2).max(40).default('pishtaz'),
+  province: z.string().trim().max(80).optional().default(''),
+  city: z.string().trim().max(80).optional().default(''),
+  baseFeeIrr: z.number().int().min(0).max(50_000_000),
+  perKgFeeIrr: z.number().int().min(0).max(50_000_000).default(0),
+  freeThresholdIrr: z.number().int().min(0).max(500_000_000).default(0),
+  estimatedDaysFa: z.string().trim().max(80).default('۲ تا ۴ روز کاری'),
+  estimatedDaysEn: z.string().trim().max(80).default('2-4 business days'),
+  isActive: z.boolean().default(true),
+  isDefault: z.boolean().default(false),
+  sortOrder: z.number().int().min(0).max(999).default(10),
+});
+
+app.get('/api/admin/shipping-rules', requireAdmin, async (_req: AuthRequest, res) => {
+  try {
+    const rows = await getOrInitShippingRules();
+    res.json(rows);
+  } catch (error) {
+    console.error('Admin shipping rules fetch error:', error);
+    res.status(500).json({ error: 'Failed to load shipping rules' });
+  }
+});
+
+app.post('/api/admin/shipping-rules', requireAdmin, async (req: AuthRequest, res) => {
+  const parsed = shippingRuleSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid shipping rule' });
+  try {
+    const [created] = await db
+      .insert(shippingRules)
+      .values({ ...parsed.data, nameEn: parsed.data.nameEn || parsed.data.nameFa })
+      .returning();
+    res.json(created);
+  } catch (error) {
+    console.error('Create shipping rule error:', error);
+    res.status(500).json({ error: 'Failed to create shipping rule' });
+  }
+});
+
+app.patch('/api/admin/shipping-rules/:id', requireAdmin, async (req: AuthRequest, res) => {
+  const id = Number(req.params.id);
+  const parsed = shippingRuleSchema.partial().safeParse(req.body);
+  if (!Number.isInteger(id) || !parsed.success) return res.status(400).json({ error: 'Invalid shipping rule update' });
+  try {
+    const [updated] = await db.update(shippingRules).set(parsed.data).where(eq(shippingRules.id, id)).returning();
+    if (!updated) return res.status(404).json({ error: 'Shipping rule not found' });
+    res.json(updated);
+  } catch (error) {
+    console.error('Update shipping rule error:', error);
+    res.status(500).json({ error: 'Failed to update shipping rule' });
+  }
+});
+
+app.delete('/api/admin/shipping-rules/:id', requireAdmin, async (req: AuthRequest, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid shipping rule ID' });
+  try {
+    await db.delete(shippingRules).where(eq(shippingRules.id, id));
+    res.json({ deleted: true });
+  } catch (error) {
+    console.error('Delete shipping rule error:', error);
+    res.status(500).json({ error: 'Failed to delete shipping rule' });
+  }
+});
+
+// Admin Postal Carrier Status / Submit / Sync
+app.get('/api/admin/carriers/status', requireAdmin, async (_req: AuthRequest, res) => {
+  res.json({ carriers: getCarrierStatuses() });
+});
+
+app.post('/api/admin/orders/:id/carrier/submit', requireAdmin, async (req: AuthRequest, res) => {
+  const id = Number(req.params.id);
+  const parsed = z
+    .object({
+      provider: z.enum(['iran_post', 'tipax', 'manual']),
+      manualTrackingCode: z.string().trim().max(64).optional(),
+    })
+    .safeParse(req.body);
+  if (!Number.isInteger(id) || !parsed.success) return res.status(400).json({ error: 'Invalid carrier request' });
+
+  try {
+    const [order] = await db.select().from(orders).where(eq(orders.id, id)).limit(1);
+    if (!order) return res.status(404).json({ error: 'Order not found' });
+    const storefront = await getOrInitStorefrontConfig();
+    const sender = extractStoredSenderInfo(storefront.filterConfig);
+
+    const result = await submitShipmentToCarrier({
+      provider: parsed.data.provider as CarrierProvider,
+      orderNumber: order.orderNumber,
+      senderName: sender.senderName || 'cafebioty',
+      senderPhone: sender.senderPhone || '',
+      senderAddress: sender.senderAddress || '',
+      senderPostalCode: sender.senderPostalCode || '',
+      recipientName: order.shippingDetails?.fullName || '',
+      recipientPhone: order.shippingDetails?.phone || '',
+      recipientProvince: order.province || order.shippingDetails?.province || '',
+      recipientCity: order.shippingDetails?.city || '',
+      recipientAddress: order.shippingDetails?.address || '',
+      recipientPostalCode: order.shippingDetails?.postalCode || '',
+      weightGrams: order.totalWeightGrams || 300,
+      declaredValueIrr: order.totalIrr || 0,
+      manualTrackingCode: parsed.data.manualTrackingCode,
+    });
+
+    if (result.ok && result.trackingCode) {
+      const nextStatus =
+        result.suggestedOrderStatus && canTransitionOrderStatus(order.status, result.suggestedOrderStatus)
+          ? result.suggestedOrderStatus
+          : order.status;
+      const nextTimestamps = { ...(order.shippingDetails?.stageTimestamps || {}) };
+      if (nextStatus !== order.status) nextTimestamps[nextStatus] = new Date().toISOString();
+
+      await db
+        .update(orders)
+        .set({
+          carrierProvider: result.provider,
+          carrierTrackingCode: result.trackingCode,
+          carrierStatus: result.carrierStatus,
+          carrierLastSyncedAt: new Date(),
+          status: nextStatus,
+          shippingDetails: {
+            ...order.shippingDetails,
+            trackingCode: result.trackingCode,
+            stageTimestamps: nextTimestamps,
+          },
+        })
+        .where(eq(orders.id, order.id));
+
+      if (nextStatus !== order.status) {
+        await db.insert(orderStatusHistory).values({
+          orderId: order.id,
+          fromStatus: order.status,
+          toStatus: nextStatus,
+          changedByUserId: req.dbUser?.id ?? null,
+          actorRole: 'admin',
+          note: `ثبت مرسوله با کد رهگیری ${result.trackingCode} (${result.provider})`,
+          smsTriggered: true,
+        });
+      }
+
+      void enqueueCustomerOrderSms({
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        phone: order.shippingDetails?.phone,
+        eventType: 'tracking_code',
+        trackingCode: result.trackingCode,
+        dedupeSuffix: result.trackingCode,
+      });
+    }
+
+    res.json(result);
+  } catch (error) {
+    console.error('Carrier submit error:', error);
+    res.status(500).json({ error: 'Failed to submit shipment to carrier' });
+  }
+});
+
+app.post('/api/admin/orders/:id/carrier/sync', requireAdmin, async (req: AuthRequest, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid order ID' });
+  try {
+    const [order] = await db.select().from(orders).where(eq(orders.id, id)).limit(1);
+    if (!order) return res.status(404).json({ error: 'Order not found' });
+    const trackingCode = order.carrierTrackingCode || order.shippingDetails?.trackingCode || '';
+    const provider = (['iran_post', 'tipax', 'manual'].includes(order.carrierProvider)
+      ? order.carrierProvider
+      : 'manual') as CarrierProvider;
+
+    const result = await syncShipmentStatusFromCarrier({ provider, trackingCode });
+    if (result.ok) {
+      const nextStatus =
+        result.mappedOrderStatus && canTransitionOrderStatus(order.status, result.mappedOrderStatus)
+          ? result.mappedOrderStatus
+          : order.status;
+      const nextTimestamps = { ...(order.shippingDetails?.stageTimestamps || {}) };
+      if (nextStatus !== order.status) nextTimestamps[nextStatus] = new Date().toISOString();
+
+      await db
+        .update(orders)
+        .set({
+          carrierStatus: result.carrierStatus,
+          carrierLastSyncedAt: new Date(),
+          status: nextStatus,
+          shippingDetails: { ...order.shippingDetails, stageTimestamps: nextTimestamps },
+        })
+        .where(eq(orders.id, order.id));
+
+      if (nextStatus !== order.status) {
+        await db.insert(orderStatusHistory).values({
+          orderId: order.id,
+          fromStatus: order.status,
+          toStatus: nextStatus,
+          changedByUserId: req.dbUser?.id ?? null,
+          actorRole: 'system',
+          note: `همگام‌سازی خودکار وضعیت از ${provider}: ${result.carrierStatus}`,
+          smsTriggered: true,
+        });
+        void enqueueCustomerOrderSms({
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          phone: order.shippingDetails?.phone,
+          eventType: 'status_change',
+          status: nextStatus,
+          trackingCode,
+          dedupeSuffix: `${nextStatus}:sync`,
+        });
+      }
+    }
+    res.json(result);
+  } catch (error) {
+    console.error('Carrier sync error:', error);
+    res.status(500).json({ error: 'Failed to sync shipment status' });
+  }
+});
+
+// Admin Inventory Alerts & Ledger
+app.get('/api/admin/inventory/alerts', requireAdmin, async (_req: AuthRequest, res) => {
+  try {
+    const allProds = await db.select().from(products).orderBy(asc(products.stock), asc(products.id));
+    const active = allProds.filter((p) => p.status === 'active');
+    const outOfStock = active.filter((p) => p.stock <= 0);
+    const lowStock = active.filter((p) => p.stock > 0 && p.stock <= (p.lowStockThreshold ?? 5));
+    const recentMovements = await db
+      .select()
+      .from(inventoryMovements)
+      .orderBy(desc(inventoryMovements.createdAt))
+      .limit(40);
+    res.json({
+      outOfStockCount: outOfStock.length,
+      lowStockCount: lowStock.length,
+      outOfStock,
+      lowStock,
+      recentMovements,
+    });
+  } catch (error) {
+    console.error('Inventory alerts error:', error);
+    res.status(500).json({ error: 'Failed to load inventory alerts' });
+  }
+});
+
+app.get('/api/admin/inventory/movements', requireAdmin, async (req: AuthRequest, res) => {
+  const productId = req.query.productId ? Number(req.query.productId) : null;
+  try {
+    const rows = productId && Number.isInteger(productId)
+      ? await db
+          .select()
+          .from(inventoryMovements)
+          .where(eq(inventoryMovements.productId, productId))
+          .orderBy(desc(inventoryMovements.createdAt))
+          .limit(100)
+      : await db.select().from(inventoryMovements).orderBy(desc(inventoryMovements.createdAt)).limit(100);
+    res.json(rows);
+  } catch (error) {
+    console.error('Inventory movements error:', error);
+    res.status(500).json({ error: 'Failed to load inventory movements' });
+  }
+});
+
+app.post('/api/admin/inventory/adjust', requireAdmin, async (req: AuthRequest, res) => {
+  const parsed = z
+    .object({
+      productId: z.number().int().positive(),
+      delta: z.number().int().min(-10000).max(10000),
+      reason: z.string().trim().min(2).max(240),
+    })
+    .safeParse(req.body);
+  if (!parsed.success || parsed.data.delta === 0) {
+    return res.status(400).json({ error: 'Invalid stock adjustment' });
+  }
+  try {
+    const updated = await db.transaction(async (trx) => {
+      const [prod] = await trx.select().from(products).where(eq(products.id, parsed.data.productId)).limit(1);
+      if (!prod) return null;
+      const nextStock = Math.max(0, prod.stock + parsed.data.delta);
+      const nextVariants =
+        prod.variants.length > 0
+          ? prod.variants.map((v, i) => (i === 0 ? { ...v, stock: nextStock } : v))
+          : prod.variants;
+      const [row] = await trx
+        .update(products)
+        .set({ stock: nextStock, isAvailable: nextStock > 0, variants: nextVariants })
+        .where(eq(products.id, prod.id))
+        .returning();
+      await trx.insert(inventoryMovements).values({
+        productId: prod.id,
+        orderId: null,
+        movementType: 'manual_adjust',
+        delta: nextStock - prod.stock,
+        stockBefore: prod.stock,
+        stockAfter: nextStock,
+        reason: parsed.data.reason,
+        actorUserId: req.dbUser?.id ?? null,
+      });
+      return row;
+    });
+    if (!updated) return res.status(404).json({ error: 'Product not found' });
+    invalidateCatalogCaches();
+    res.json(updated);
+  } catch (error) {
+    console.error('Inventory adjust error:', error);
+    res.status(500).json({ error: 'Failed to adjust inventory' });
+  }
+});
+
+// Admin Real Profit & Financial Reports + Best/Slow/Zero-Sale Analytics
+app.get('/api/admin/analytics/profit', requireAdmin, async (req: AuthRequest, res) => {
+  const rawPeriod = String(req.query.period || 'monthly');
+  const period: ReportPeriod = ['daily', 'weekly', 'monthly', 'yearly'].includes(rawPeriod)
+    ? (rawPeriod as ReportPeriod)
+    : 'monthly';
+  try {
+    const [allOrders, allSnapshots] = await Promise.all([
+      db.select().from(orders).orderBy(desc(orders.createdAt)),
+      db.select().from(orderFinancialSnapshots),
+    ]);
+    const report = computeProfitReport({
+      period,
+      orders: allOrders,
+      snapshots: allSnapshots,
+    });
+    res.json(report);
+  } catch (error) {
+    console.error('Profit analytics error:', error);
+    res.status(500).json({ error: 'Failed to compute profit report' });
+  }
+});
+
+const accountingEntrySchema = z.object({
+  entryType: z.enum(['expense', 'income']),
+  category: z.string().trim().min(1).max(60).default('other'),
+  title: z.string().trim().min(1).max(160),
+  amountIrr: z.number().int().positive().max(100_000_000_000),
+  entryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  notes: z.string().trim().max(500).optional().default(''),
+});
+
+app.get('/api/admin/accounting/summary', requireAdmin, async (req: AuthRequest, res) => {
+  const rawPeriod = String(req.query.period || 'monthly');
+  const period: ReportPeriod = ['daily', 'weekly', 'monthly', 'yearly'].includes(rawPeriod)
+    ? (rawPeriod as ReportPeriod)
+    : 'monthly';
+  const rawFrom = typeof req.query.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.from)
+    ? req.query.from
+    : undefined;
+  const rawTo = typeof req.query.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.to)
+    ? req.query.to
+    : undefined;
+  try {
+    const [allOrders, allSnapshots, allEntries] = await Promise.all([
+      db.select().from(orders).orderBy(desc(orders.createdAt)),
+      db.select().from(orderFinancialSnapshots),
+      db.select().from(accountingEntries).orderBy(desc(accountingEntries.entryDate), desc(accountingEntries.id)),
+    ]);
+    const summary = computeAccountingSummary({
+      period,
+      fromDate: rawFrom,
+      toDate: rawTo,
+      orders: allOrders.map((o) => ({
+        id: o.id,
+        orderNumber: o.orderNumber,
+        status: o.status,
+        paymentStatus: o.paymentStatus,
+        paymentMethod: o.paymentMethod,
+        customerName: o.shippingDetails?.fullName || '',
+        subtotalIrr: o.subtotalIrr,
+        discountIrr: o.discountIrr,
+        shippingFeeIrr: o.shippingFeeIrr,
+        actualShippingCostIrr: o.actualShippingCostIrr,
+        packagingCostIrr: o.packagingCostIrr,
+        totalIrr: o.totalIrr,
+        createdAt: o.createdAt,
+      })),
+      snapshots: allSnapshots,
+      entries: allEntries.map((e) => ({
+        id: e.id,
+        entryType: e.entryType === 'income' ? 'income' : 'expense',
+        category: e.category,
+        title: e.title,
+        amountIrr: e.amountIrr,
+        entryDate: e.entryDate,
+        notes: e.notes,
+        createdAt: e.createdAt,
+      })),
+    });
+    res.json(summary);
+  } catch (error) {
+    console.error('Accounting summary error:', error);
+    res.status(500).json({ error: 'Failed to compute accounting summary' });
+  }
+});
+
+app.post('/api/admin/accounting/entries', requireAdmin, async (req: AuthRequest, res) => {
+  const parsed = accountingEntrySchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid accounting entry', details: parsed.error.flatten() });
+  }
+  try {
+    const [created] = await db
+      .insert(accountingEntries)
+      .values({
+        entryType: parsed.data.entryType,
+        category: parsed.data.category,
+        title: parsed.data.title,
+        amountIrr: parsed.data.amountIrr,
+        entryDate: parsed.data.entryDate,
+        notes: parsed.data.notes || '',
+        createdByUserId: req.dbUser?.id ?? null,
+      })
+      .returning();
+    void maybeAutoSyncEntryToAccounting(created, req.dbUser?.id ?? null);
+    res.status(201).json(created);
+  } catch (error) {
+    console.error('Accounting entry create error:', error);
+    res.status(500).json({ error: 'Failed to create accounting entry' });
+  }
+});
+
+app.delete('/api/admin/accounting/entries/:id', requireAdmin, async (req: AuthRequest, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: 'Invalid entry id' });
+  }
+  try {
+    const deleted = await db
+      .delete(accountingEntries)
+      .where(eq(accountingEntries.id, id))
+      .returning({ id: accountingEntries.id });
+    if (deleted.length === 0) {
+      return res.status(404).json({ error: 'Accounting entry not found' });
+    }
+    res.json({ ok: true, id: deleted[0].id });
+  } catch (error) {
+    console.error('Accounting entry delete error:', error);
+    res.status(500).json({ error: 'Failed to delete accounting entry' });
+  }
+});
+
+// ---------------- External Accounting Integrations ----------------
+const VALID_ACCOUNTING_PROVIDERS = new Set<AccountingProvider>([
+  'hesabfa',
+  'holoo',
+  'sepidar',
+  'bazarjoo',
+  'webhook',
+  'export_only',
+]);
+
+function normalizeAccountingIntegrationRow(
+  row: typeof accountingIntegrationConfig.$inferSelect | undefined
+): AccountingIntegrationSettings & {
+  lastTestedAt: string | null;
+  lastTestStatus: string | null;
+  lastTestMessage: string | null;
+  updatedAt: string | null;
+} {
+  if (!row) {
+    return {
+      ...DEFAULT_ACCOUNTING_INTEGRATION,
+      lastTestedAt: null,
+      lastTestStatus: null,
+      lastTestMessage: null,
+      updatedAt: null,
+    };
+  }
+  const provider: AccountingProvider = VALID_ACCOUNTING_PROVIDERS.has(row.provider as AccountingProvider)
+    ? (row.provider as AccountingProvider)
+    : 'export_only';
+  return {
+    provider,
+    enabled: Boolean(row.enabled),
+    autoSyncOrders: Boolean(row.autoSyncOrders),
+    autoSyncEntries: Boolean(row.autoSyncEntries),
+    syncTriggerStatus: row.syncTriggerStatus === 'delivered' ? 'delivered' : 'confirmed',
+    invoicePrefix: row.invoicePrefix || 'CB',
+    currencyUnit: row.currencyUnit === 'rial' ? 'rial' : 'toman',
+    taxPercent: Math.max(0, Math.min(25, Number(row.taxPercent) || 0)),
+    defaultBankCode: row.defaultBankCode || '',
+    defaultIncomeAccountCode: row.defaultIncomeAccountCode || '',
+    defaultExpenseAccountCode: row.defaultExpenseAccountCode || '',
+    lastTestedAt: row.lastTestedAt ? row.lastTestedAt.toISOString() : null,
+    lastTestStatus: row.lastTestStatus || null,
+    lastTestMessage: row.lastTestMessage || null,
+    updatedAt: row.updatedAt ? row.updatedAt.toISOString() : null,
+  };
+}
+
+async function getOrInitAccountingIntegration() {
+  const [row] = await db
+    .select()
+    .from(accountingIntegrationConfig)
+    .where(eq(accountingIntegrationConfig.key, 'default'))
+    .limit(1);
+  return normalizeAccountingIntegrationRow(row);
+}
+
+async function syncSingleOrderToAccounting(
+  orderRow: typeof orders.$inferSelect,
+  settings: AccountingIntegrationSettings,
+  syncedByUserId: number | null,
+  force = false
+) {
+  if (!force) {
+    const [already] = await db
+      .select()
+      .from(accountingSyncLogs)
+      .where(
+        and(
+          eq(accountingSyncLogs.entityType, 'order'),
+          eq(accountingSyncLogs.entityId, orderRow.id),
+          eq(accountingSyncLogs.status, 'synced')
+        )
+      )
+      .orderBy(desc(accountingSyncLogs.id))
+      .limit(1);
+    if (already) {
+      return {
+        ok: true,
+        skipped: true,
+        status: 'synced' as const,
+        provider: settings.provider,
+        externalDocId: already.externalDocId || undefined,
+        messageFa: 'این سفارش قبلاً در سیستم حسابداری ثبت شده است.',
+        messageEn: 'Order already synced to external accounting.',
+      };
+    }
+  }
+
+  const payload = buildOrderAccountingPayload({
+    settings,
+    order: {
+      id: orderRow.id,
+      orderNumber: orderRow.orderNumber,
+      status: orderRow.status,
+      paymentMethod: orderRow.paymentMethod,
+      subtotalIrr: orderRow.subtotalIrr,
+      discountIrr: orderRow.discountIrr,
+      shippingFeeIrr: orderRow.shippingFeeIrr,
+      totalIrr: orderRow.totalIrr,
+      items: (orderRow.items || []).map((it) => ({
+        productId: it.productId,
+        nameFa: it.nameFa,
+        nameEn: it.nameEn,
+        quantity: it.quantity,
+        unitPriceIrr: it.unitPriceIrr,
+      })),
+      shippingDetails: orderRow.shippingDetails,
+      createdAt: orderRow.createdAt,
+    },
+  });
+
+  const result = await pushOrderToExternalAccounting(settings.provider, payload);
+  await db.insert(accountingSyncLogs).values({
+    provider: settings.provider,
+    entityType: 'order',
+    entityId: orderRow.id,
+    entityRef: payload.invoiceRef,
+    externalDocId: result.externalDocId || null,
+    status: result.status,
+    httpStatus: result.httpStatus ?? null,
+    message: result.messageFa,
+    payloadSummary: {
+      currency: payload.currency,
+      grandTotal: payload.grandTotal,
+      itemCount: payload.items.length,
+    },
+    syncedByUserId,
+  });
+  return { ...result, skipped: false };
+}
+
+async function syncSingleEntryToAccounting(
+  entryRow: typeof accountingEntries.$inferSelect,
+  settings: AccountingIntegrationSettings,
+  syncedByUserId: number | null,
+  force = false
+) {
+  if (!force) {
+    const [already] = await db
+      .select()
+      .from(accountingSyncLogs)
+      .where(
+        and(
+          eq(accountingSyncLogs.entityType, 'entry'),
+          eq(accountingSyncLogs.entityId, entryRow.id),
+          eq(accountingSyncLogs.status, 'synced')
+        )
+      )
+      .orderBy(desc(accountingSyncLogs.id))
+      .limit(1);
+    if (already) {
+      return {
+        ok: true,
+        skipped: true,
+        status: 'synced' as const,
+        provider: settings.provider,
+        externalDocId: already.externalDocId || undefined,
+        messageFa: 'این سند قبلاً در سیستم حسابداری ثبت شده است.',
+        messageEn: 'Entry already synced.',
+      };
+    }
+  }
+
+  const payload = buildEntryAccountingPayload({
+    settings,
+    entry: {
+      id: entryRow.id,
+      entryType: entryRow.entryType,
+      category: entryRow.category,
+      title: entryRow.title,
+      amountIrr: entryRow.amountIrr,
+      entryDate: entryRow.entryDate,
+      notes: entryRow.notes,
+    },
+  });
+  const result = await pushEntryToExternalAccounting(settings.provider, payload);
+  await db.insert(accountingSyncLogs).values({
+    provider: settings.provider,
+    entityType: 'entry',
+    entityId: entryRow.id,
+    entityRef: payload.entryRef,
+    externalDocId: result.externalDocId || null,
+    status: result.status,
+    httpStatus: result.httpStatus ?? null,
+    message: result.messageFa,
+    payloadSummary: {
+      entryType: payload.entryType,
+      currency: payload.currency,
+      amount: payload.amount,
+    },
+    syncedByUserId,
+  });
+  return { ...result, skipped: false };
+}
+
+async function maybeAutoSyncOrderToAccounting(orderId: number, triggerEvent: 'confirmed' | 'delivered') {
+  try {
+    const settings = await getOrInitAccountingIntegration();
+    if (!settings.enabled || !settings.autoSyncOrders || settings.provider === 'export_only') return;
+    if (settings.syncTriggerStatus !== triggerEvent) return;
+    const [orderRow] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+    if (!orderRow) return;
+    await syncSingleOrderToAccounting(orderRow, settings, null, false);
+  } catch (err) {
+    console.error('Auto accounting order sync error:', err);
+  }
+}
+
+async function maybeAutoSyncEntryToAccounting(
+  entryRow: typeof accountingEntries.$inferSelect,
+  actorUserId: number | null
+) {
+  try {
+    const settings = await getOrInitAccountingIntegration();
+    if (!settings.enabled || !settings.autoSyncEntries || settings.provider === 'export_only') return;
+    await syncSingleEntryToAccounting(entryRow, settings, actorUserId, false);
+  } catch (err) {
+    console.error('Auto accounting entry sync error:', err);
+  }
+}
+
+const accountingIntegrationUpdateSchema = z.object({
+  provider: z.enum(['hesabfa', 'holoo', 'sepidar', 'bazarjoo', 'webhook', 'export_only']),
+  enabled: z.boolean(),
+  autoSyncOrders: z.boolean(),
+  autoSyncEntries: z.boolean(),
+  syncTriggerStatus: z.enum(['confirmed', 'delivered']),
+  invoicePrefix: z.string().trim().max(12).regex(/^[A-Za-z0-9_-]*$/),
+  currencyUnit: z.enum(['toman', 'rial']),
+  taxPercent: z.number().int().min(0).max(25),
+  defaultBankCode: z.string().trim().max(60),
+  defaultIncomeAccountCode: z.string().trim().max(60),
+  defaultExpenseAccountCode: z.string().trim().max(60),
+});
+
+app.get('/api/admin/accounting/integration', requireAdmin, async (_req: AuthRequest, res) => {
+  try {
+    const [config, logs, allPaidOrders, syncedOrderLogs] = await Promise.all([
+      getOrInitAccountingIntegration(),
+      db.select().from(accountingSyncLogs).orderBy(desc(accountingSyncLogs.createdAt)).limit(50),
+      db
+        .select({ id: orders.id, status: orders.status })
+        .from(orders)
+        .where(and(eq(orders.paymentStatus, 'paid'), ne(orders.status, 'cancelled'), ne(orders.status, 'returned'))),
+      db
+        .select({ entityId: accountingSyncLogs.entityId })
+        .from(accountingSyncLogs)
+        .where(and(eq(accountingSyncLogs.entityType, 'order'), eq(accountingSyncLogs.status, 'synced'))),
+    ]);
+    const syncedSet = new Set(syncedOrderLogs.map((l) => l.entityId).filter((x): x is number => x != null));
+    const eligibleOrders =
+      config.syncTriggerStatus === 'delivered'
+        ? allPaidOrders.filter((o) => o.status === 'delivered')
+        : allPaidOrders;
+    const pendingOrdersCount = eligibleOrders.filter((o) => !syncedSet.has(o.id)).length;
+    const syncedCount = logs.filter((l) => l.status === 'synced' && l.entityType !== 'test').length;
+    const failedCount = logs.filter((l) => l.status === 'failed' || l.status === 'requires_credentials').length;
+
+    res.json({
+      config,
+      connectors: getAccountingConnectorStatuses(),
+      stats: {
+        pendingOrdersCount,
+        syncedOrdersTotal: syncedSet.size,
+        recentSyncedCount: syncedCount,
+        recentFailedCount: failedCount,
+      },
+      logs,
+    });
+  } catch (error) {
+    console.error('Get accounting integration error:', error);
+    res.status(500).json({ error: 'Failed to load accounting integration settings' });
+  }
+});
+
+app.put('/api/admin/accounting/integration', requireAdmin, async (req: AuthRequest, res) => {
+  const parsed = accountingIntegrationUpdateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid integration settings', details: parsed.error.flatten() });
+  }
+  try {
+    const data = parsed.data;
+    const [existing] = await db
+      .select()
+      .from(accountingIntegrationConfig)
+      .where(eq(accountingIntegrationConfig.key, 'default'))
+      .limit(1);
+    const values = {
+      provider: data.provider,
+      enabled: data.enabled,
+      autoSyncOrders: data.autoSyncOrders,
+      autoSyncEntries: data.autoSyncEntries,
+      syncTriggerStatus: data.syncTriggerStatus,
+      invoicePrefix: data.invoicePrefix || 'CB',
+      currencyUnit: data.currencyUnit,
+      taxPercent: data.taxPercent,
+      defaultBankCode: data.defaultBankCode,
+      defaultIncomeAccountCode: data.defaultIncomeAccountCode,
+      defaultExpenseAccountCode: data.defaultExpenseAccountCode,
+      updatedByUserId: req.dbUser?.id ?? null,
+      updatedAt: new Date(),
+    };
+    const [saved] = existing
+      ? await db
+          .update(accountingIntegrationConfig)
+          .set(values)
+          .where(eq(accountingIntegrationConfig.id, existing.id))
+          .returning()
+      : await db
+          .insert(accountingIntegrationConfig)
+          .values({ key: 'default', ...values })
+          .returning();
+    res.json({
+      config: normalizeAccountingIntegrationRow(saved),
+      connectors: getAccountingConnectorStatuses(),
+    });
+  } catch (error) {
+    console.error('Save accounting integration error:', error);
+    res.status(500).json({ error: 'Failed to save accounting integration settings' });
+  }
+});
+
+app.post('/api/admin/accounting/integration/test', requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const config = await getOrInitAccountingIntegration();
+    const rawProvider = typeof req.body?.provider === 'string' ? req.body.provider : config.provider;
+    const provider: AccountingProvider = VALID_ACCOUNTING_PROVIDERS.has(rawProvider as AccountingProvider)
+      ? (rawProvider as AccountingProvider)
+      : config.provider;
+    const result = await testAccountingConnection(provider);
+    await db.insert(accountingSyncLogs).values({
+      provider,
+      entityType: 'test',
+      entityId: null,
+      entityRef: 'CONNECTION-TEST',
+      externalDocId: result.externalDocId || null,
+      status: result.status,
+      httpStatus: result.httpStatus ?? null,
+      message: result.messageFa,
+      syncedByUserId: req.dbUser?.id ?? null,
+    });
+    const [existing] = await db
+      .select()
+      .from(accountingIntegrationConfig)
+      .where(eq(accountingIntegrationConfig.key, 'default'))
+      .limit(1);
+    if (existing) {
+      await db
+        .update(accountingIntegrationConfig)
+        .set({
+          lastTestedAt: new Date(),
+          lastTestStatus: result.status,
+          lastTestMessage: result.messageFa,
+        })
+        .where(eq(accountingIntegrationConfig.id, existing.id));
+    }
+    res.json(result);
+  } catch (error) {
+    console.error('Test accounting connection error:', error);
+    res.status(500).json({ error: 'Failed to test accounting connection' });
+  }
+});
+
+app.post('/api/admin/accounting/integration/sync-order/:orderId', requireAdmin, async (req: AuthRequest, res) => {
+  const orderId = Number(req.params.orderId);
+  if (!Number.isInteger(orderId) || orderId <= 0) {
+    return res.status(400).json({ error: 'Invalid order id' });
+  }
+  try {
+    const [orderRow] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+    if (!orderRow) return res.status(404).json({ error: 'Order not found' });
+    const config = await getOrInitAccountingIntegration();
+    const force = Boolean(req.body?.force);
+    const result = await syncSingleOrderToAccounting(orderRow, config, req.dbUser?.id ?? null, force);
+    res.json(result);
+  } catch (error) {
+    console.error('Sync order accounting error:', error);
+    res.status(500).json({ error: 'Failed to sync order to external accounting' });
+  }
+});
+
+app.post('/api/admin/accounting/integration/sync-pending', requireAdmin, async (req: AuthRequest, res) => {
+  try {
+    const config = await getOrInitAccountingIntegration();
+    if (config.provider === 'export_only') {
+      return res.json({
+        ok: false,
+        status: 'requires_credentials',
+        attempted: 0,
+        synced: 0,
+        failed: 0,
+        messageFa: 'برای همگام‌سازی خودکار، ابتدا یک سرویس خارجی (حسابفا، هلو، سپیدار، بازارجو یا وب‌هوک) انتخاب کنید.',
+      });
+    }
+    const [paidOrders, syncedLogs] = await Promise.all([
+      db
+        .select()
+        .from(orders)
+        .where(and(eq(orders.paymentStatus, 'paid'), ne(orders.status, 'cancelled'), ne(orders.status, 'returned')))
+        .orderBy(desc(orders.createdAt))
+        .limit(60),
+      db
+        .select({ entityId: accountingSyncLogs.entityId })
+        .from(accountingSyncLogs)
+        .where(and(eq(accountingSyncLogs.entityType, 'order'), eq(accountingSyncLogs.status, 'synced'))),
+    ]);
+    const syncedSet = new Set(syncedLogs.map((l) => l.entityId).filter((x): x is number => x != null));
+    const eligible = paidOrders
+      .filter((o) => !syncedSet.has(o.id))
+      .filter((o) => (config.syncTriggerStatus === 'delivered' ? o.status === 'delivered' : true))
+      .slice(0, 25);
+
+    let synced = 0;
+    let failed = 0;
+    let requiresCredentials = false;
+    for (const o of eligible) {
+      const r = await syncSingleOrderToAccounting(o, config, req.dbUser?.id ?? null, false);
+      if (r.ok && r.status === 'synced') synced += 1;
+      else if (r.status === 'requires_credentials') {
+        requiresCredentials = true;
+        failed += 1;
+        break; // Stop immediately if server credentials are missing
+      } else {
+        failed += 1;
+      }
+    }
+    res.json({
+      ok: failed === 0 && !requiresCredentials,
+      status: requiresCredentials ? 'requires_credentials' : failed > 0 ? 'partial' : 'synced',
+      attempted: eligible.length,
+      synced,
+      failed,
+      messageFa: requiresCredentials
+        ? 'کلیدهای API سرویس حسابداری انتخاب‌شده روی سرور تنظیم نشده‌اند.'
+        : eligible.length === 0
+        ? 'سفارش در انتظار همگام‌سازی وجود ندارد.'
+        : `نتیجه همگام‌سازی: ${synced} موفق، ${failed} ناموفق.`,
+    });
+  } catch (error) {
+    console.error('Batch accounting sync error:', error);
+    res.status(500).json({ error: 'Failed to sync pending orders' });
+  }
+});
+
+app.post('/api/admin/accounting/integration/sync-entry/:entryId', requireAdmin, async (req: AuthRequest, res) => {
+  const entryId = Number(req.params.entryId);
+  if (!Number.isInteger(entryId) || entryId <= 0) {
+    return res.status(400).json({ error: 'Invalid entry id' });
+  }
+  try {
+    const [entryRow] = await db
+      .select()
+      .from(accountingEntries)
+      .where(eq(accountingEntries.id, entryId))
+      .limit(1);
+    if (!entryRow) return res.status(404).json({ error: 'Accounting entry not found' });
+    const config = await getOrInitAccountingIntegration();
+    const result = await syncSingleEntryToAccounting(
+      entryRow,
+      config,
+      req.dbUser?.id ?? null,
+      Boolean(req.body?.force)
+    );
+    res.json(result);
+  } catch (error) {
+    console.error('Sync entry accounting error:', error);
+    res.status(500).json({ error: 'Failed to sync entry to external accounting' });
+  }
+});
+
+app.get('/api/admin/accounting/integration/export-json', requireAdmin, async (_req: AuthRequest, res) => {
+  try {
+    const [config, allPaidOrders, allEntries] = await Promise.all([
+      getOrInitAccountingIntegration(),
+      db
+        .select()
+        .from(orders)
+        .where(and(eq(orders.paymentStatus, 'paid'), ne(orders.status, 'cancelled'), ne(orders.status, 'returned')))
+        .orderBy(desc(orders.createdAt)),
+      db.select().from(accountingEntries).orderBy(desc(accountingEntries.entryDate)),
+    ]);
+
+    const invoices = allPaidOrders.map((o) =>
+      buildOrderAccountingPayload({
+        settings: config,
+        order: {
+          id: o.id,
+          orderNumber: o.orderNumber,
+          status: o.status,
+          paymentMethod: o.paymentMethod,
+          subtotalIrr: o.subtotalIrr,
+          discountIrr: o.discountIrr,
+          shippingFeeIrr: o.shippingFeeIrr,
+          totalIrr: o.totalIrr,
+          items: (o.items || []).map((it) => ({
+            productId: it.productId,
+            nameFa: it.nameFa,
+            nameEn: it.nameEn,
+            quantity: it.quantity,
+            unitPriceIrr: it.unitPriceIrr,
+          })),
+          shippingDetails: o.shippingDetails,
+          createdAt: o.createdAt,
+        },
+      })
+    );
+    const journalEntries = allEntries.map((e) =>
+      buildEntryAccountingPayload({
+        settings: config,
+        entry: {
+          id: e.id,
+          entryType: e.entryType,
+          category: e.category,
+          title: e.title,
+          amountIrr: e.amountIrr,
+          entryDate: e.entryDate,
+          notes: e.notes,
+        },
+      })
+    );
+
+    const filename = `cafebioty-accounting-bundle-${new Date().toISOString().slice(0, 10)}.json`;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(
+      JSON.stringify(
+        {
+          schemaVersion: '1.0',
+          source: 'cafebioty',
+          exportedAt: new Date().toISOString(),
+          currency: config.currencyUnit === 'rial' ? 'IRR' : 'IRT',
+          taxPercent: config.taxPercent,
+          invoicePrefix: config.invoicePrefix,
+          invoices,
+          journalEntries,
+        },
+        null,
+        2
+      )
+    );
+  } catch (error) {
+    console.error('Export accounting JSON error:', error);
+    res.status(500).json({ error: 'Failed to export accounting bundle' });
+  }
+});
+
+app.get('/api/admin/analytics/products', requireAdmin, async (req: AuthRequest, res) => {
+  const rawPeriod = String(req.query.period || 'monthly');
+  const period: ReportPeriod = ['daily', 'weekly', 'monthly', 'yearly'].includes(rawPeriod)
+    ? (rawPeriod as ReportPeriod)
+    : 'monthly';
+  try {
+    const [catalog, allOrders, allSnapshots] = await Promise.all([
+      db
+        .select({
+          id: products.id,
+          nameFa: products.nameFa,
+          nameEn: products.nameEn,
+          category: products.category,
+          stock: products.stock,
+          status: products.status,
+        })
+        .from(products),
+      db.select().from(orders),
+      db.select().from(orderFinancialSnapshots),
+    ]);
+    res.json(
+      computeProductSalesAnalytics({
+        period,
+        catalog,
+        orders: allOrders,
+        snapshots: allSnapshots,
+      })
+    );
+  } catch (error) {
+    console.error('Product analytics error:', error);
+    res.status(500).json({ error: 'Failed to compute product sales analytics' });
+  }
+});
+
+// Admin SMS Delivery Logs & Retry
+app.get('/api/admin/sms-logs', requireAdmin, async (_req: AuthRequest, res) => {
+  try {
+    const rows = await db.select().from(smsDeliveryLogs).orderBy(desc(smsDeliveryLogs.createdAt)).limit(80);
+    res.json({ logs: rows, smsConfigured: isKavenegarConfigured() });
+  } catch (error) {
+    console.error('SMS logs fetch error:', error);
+    res.status(500).json({ error: 'Failed to load SMS delivery logs' });
+  }
+});
+
+app.post('/api/admin/sms-logs/:id/retry', requireAdmin, async (req: AuthRequest, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid SMS log ID' });
+  try {
+    await db
+      .update(smsDeliveryLogs)
+      .set({ status: 'pending', nextRetryAt: null })
+      .where(eq(smsDeliveryLogs.id, id));
+    const outcome = await attemptSendSmsLog(id);
+    const [updated] = await db.select().from(smsDeliveryLogs).where(eq(smsDeliveryLogs.id, id)).limit(1);
+    res.json({ outcome, log: updated });
+  } catch (error) {
+    console.error('SMS retry error:', error);
+    res.status(500).json({ error: 'Failed to retry SMS' });
+  }
+});
+
+// Customer Smart Refill Tracker CRUD
+app.get('/api/refill', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const userId = req.dbUser!.id;
+    const rows = await db
+      .select({ tracker: refillTrackers, product: products })
+      .from(refillTrackers)
+      .innerJoin(products, eq(refillTrackers.productId, products.id))
+      .where(and(eq(refillTrackers.userId, userId), eq(refillTrackers.isActive, true)))
+      .orderBy(desc(refillTrackers.updatedAt));
+
+    const enriched = rows.map(({ tracker, product }) => {
+      const estimate = calculateSmartRefill({
+        volumeMl: tracker.volumeMl || product.volumeMl || 50,
+        firstUsedDate: tracker.firstUsedDate,
+        usesPerDay: tracker.usesPerDay,
+        doseMlPerUse: Number(tracker.doseMlPerUse) || 1,
+        notifyBeforeDays: tracker.notifyBeforeDays,
+      });
+      return {
+        ...tracker,
+        product: {
+          id: product.id,
+          nameFa: product.nameFa,
+          nameEn: product.nameEn,
+          imageUrl: product.imageUrl,
+          priceIrr: product.priceIrr,
+          stock: product.stock,
+          isAvailable: product.isAvailable,
+          volumeMl: product.volumeMl,
+        },
+        estimate,
+      };
+    });
+    res.json(enriched);
+  } catch (error) {
+    console.error('Refill list error:', error);
+    res.status(500).json({ error: 'Failed to load refill trackers' });
+  }
+});
+
+app.post('/api/refill', requireAuth, async (req: AuthRequest, res) => {
+  const parsed = z
+    .object({
+      productId: z.number().int().positive(),
+      volumeMl: z.number().int().min(1).max(5000).optional(),
+      firstUsedDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      usesPerDay: z.number().int().min(1).max(10).default(1),
+      doseMlPerUse: z.number().min(0.05).max(100).default(1),
+      notifyBeforeDays: z.number().int().min(1).max(60).default(7),
+      notes: z.string().max(300).optional().default(''),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'اطلاعات پیگیری اتمام محصول معتبر نیست.' });
+  try {
+    const userId = req.dbUser!.id;
+    const [prod] = await db.select().from(products).where(eq(products.id, parsed.data.productId)).limit(1);
+    if (!prod) return res.status(404).json({ error: 'Product not found' });
+
+    const vol = parsed.data.volumeMl || prod.volumeMl || 50;
+    const [existing] = await db
+      .select()
+      .from(refillTrackers)
+      .where(and(eq(refillTrackers.userId, userId), eq(refillTrackers.productId, prod.id)))
+      .limit(1);
+
+    let row;
+    if (existing) {
+      [row] = await db
+        .update(refillTrackers)
+        .set({
+          volumeMl: vol,
+          firstUsedDate: parsed.data.firstUsedDate,
+          usesPerDay: parsed.data.usesPerDay,
+          doseMlPerUse: String(parsed.data.doseMlPerUse),
+          notifyBeforeDays: parsed.data.notifyBeforeDays,
+          notes: parsed.data.notes,
+          isActive: true,
+          updatedAt: new Date(),
+        })
+        .where(eq(refillTrackers.id, existing.id))
+        .returning();
+    } else {
+      [row] = await db
+        .insert(refillTrackers)
+        .values({
+          userId,
+          productId: prod.id,
+          volumeMl: vol,
+          firstUsedDate: parsed.data.firstUsedDate,
+          usesPerDay: parsed.data.usesPerDay,
+          doseMlPerUse: String(parsed.data.doseMlPerUse),
+          notifyBeforeDays: parsed.data.notifyBeforeDays,
+          notes: parsed.data.notes,
+          isActive: true,
+        })
+        .returning();
+    }
+
+    const estimate = calculateSmartRefill({
+      volumeMl: row.volumeMl,
+      firstUsedDate: row.firstUsedDate,
+      usesPerDay: row.usesPerDay,
+      doseMlPerUse: Number(row.doseMlPerUse) || 1,
+      notifyBeforeDays: row.notifyBeforeDays,
+    });
+    res.json({ ...row, estimate });
+  } catch (error) {
+    console.error('Refill save error:', error);
+    res.status(500).json({ error: 'Failed to save refill tracker' });
+  }
+});
+
+app.patch('/api/refill/:id', requireAuth, async (req: AuthRequest, res) => {
+  const id = Number(req.params.id);
+  const parsed = z
+    .object({
+      volumeMl: z.number().int().min(1).max(5000).optional(),
+      firstUsedDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      usesPerDay: z.number().int().min(1).max(10).optional(),
+      doseMlPerUse: z.number().min(0.05).max(100).optional(),
+      notifyBeforeDays: z.number().int().min(1).max(60).optional(),
+      notes: z.string().max(300).optional(),
+      isActive: z.boolean().optional(),
+    })
+    .safeParse(req.body);
+  if (!Number.isInteger(id) || !parsed.success) return res.status(400).json({ error: 'Invalid refill update' });
+  try {
+    const patch: Record<string, unknown> = { updatedAt: new Date() };
+    if (parsed.data.volumeMl !== undefined) patch.volumeMl = parsed.data.volumeMl;
+    if (parsed.data.firstUsedDate !== undefined) patch.firstUsedDate = parsed.data.firstUsedDate;
+    if (parsed.data.usesPerDay !== undefined) patch.usesPerDay = parsed.data.usesPerDay;
+    if (parsed.data.doseMlPerUse !== undefined) patch.doseMlPerUse = String(parsed.data.doseMlPerUse);
+    if (parsed.data.notifyBeforeDays !== undefined) patch.notifyBeforeDays = parsed.data.notifyBeforeDays;
+    if (parsed.data.notes !== undefined) patch.notes = parsed.data.notes;
+    if (parsed.data.isActive !== undefined) patch.isActive = parsed.data.isActive;
+
+    const [updated] = await db
+      .update(refillTrackers)
+      .set(patch)
+      .where(and(eq(refillTrackers.id, id), eq(refillTrackers.userId, req.dbUser!.id)))
+      .returning();
+    if (!updated) return res.status(404).json({ error: 'Refill tracker not found' });
+    const estimate = calculateSmartRefill({
+      volumeMl: updated.volumeMl,
+      firstUsedDate: updated.firstUsedDate,
+      usesPerDay: updated.usesPerDay,
+      doseMlPerUse: Number(updated.doseMlPerUse) || 1,
+      notifyBeforeDays: updated.notifyBeforeDays,
+    });
+    res.json({ ...updated, estimate });
+  } catch (error) {
+    console.error('Refill update error:', error);
+    res.status(500).json({ error: 'Failed to update refill tracker' });
+  }
+});
+
+app.delete('/api/refill/:id', requireAuth, async (req: AuthRequest, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid refill ID' });
+  try {
+    await db
+      .delete(refillTrackers)
+      .where(and(eq(refillTrackers.id, id), eq(refillTrackers.userId, req.dbUser!.id)));
+    res.json({ deleted: true });
+  } catch (error) {
+    console.error('Refill delete error:', error);
+    res.status(500).json({ error: 'Failed to delete refill tracker' });
+  }
+});
+
+// Deterministic Routine Optimizer (extends scienceEngine safety rules)
+app.post('/api/routines/optimize', requireAuth, async (req: AuthRequest, res) => {
+  const parsed = z
+    .object({
+      currentProductIds: z.array(z.number().int().positive()).max(30).optional().default([]),
+      ownedProductIds: z.array(z.number().int().positive()).max(30).optional().default([]),
+      satisfaction: z.number().int().min(1).max(5).default(3),
+      dryness: z.boolean().default(false),
+      oiliness: z.boolean().default(false),
+      redness: z.boolean().default(false),
+      sensitivity: z.boolean().default(false),
+      irritation: z.boolean().default(false),
+      severeReaction: z.boolean().default(false),
+      weeksOnRoutine: z.number().int().min(0).max(520).default(2),
+      notes: z.string().max(600).optional(),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'اطلاعات بهینه‌سازی روتین نامعتبر است.' });
+  try {
+    const userId = req.dbUser!.id;
+    const [[profileRow], catalogRows, userOrders, activeRoutines] = await Promise.all([
+      db.select().from(skinProfiles).where(eq(skinProfiles.userId, userId)).limit(1),
+      db.select().from(products),
+      db
+        .select({ items: orders.items, paymentStatus: orders.paymentStatus })
+        .from(orders)
+        .where(and(eq(orders.userId, userId), eq(orders.paymentStatus, 'paid'))),
+      db
+        .select({ id: routines.id })
+        .from(routines)
+        .where(and(eq(routines.userId, userId), eq(routines.isActive, true)))
+        .limit(1),
+    ]);
+
+    let routineProdIds: number[] = [];
+    if (activeRoutines[0]?.id) {
+      const steps = await db
+        .select({ productId: routineSteps.productId })
+        .from(routineSteps)
+        .where(eq(routineSteps.routineId, activeRoutines[0].id));
+      routineProdIds = steps.map((s) => s.productId);
+    }
+    const purchasedIds = userOrders.flatMap((o) => (o.items || []).map((it) => it.productId));
+
+    const result = optimizeRoutineDeterministically(
+      {
+        profile: profileRow || null,
+        currentProductIds:
+          parsed.data.currentProductIds.length > 0 ? parsed.data.currentProductIds : routineProdIds,
+        ownedProductIds: [...new Set([...parsed.data.ownedProductIds, ...purchasedIds])],
+        satisfaction: parsed.data.satisfaction,
+        dryness: parsed.data.dryness,
+        oiliness: parsed.data.oiliness,
+        redness: parsed.data.redness,
+        sensitivity: parsed.data.sensitivity,
+        irritation: parsed.data.irritation,
+        severeReaction: parsed.data.severeReaction,
+        weeksOnRoutine: parsed.data.weeksOnRoutine,
+        notes: parsed.data.notes,
+      },
+      catalogRows
+    );
+    res.json(result);
+  } catch (error) {
+    console.error('Routine optimize error:', error);
+    res.status(500).json({ error: 'Failed to optimize routine' });
+  }
+});
+
+// Smart Product Finder (strictly in-stock active DB products)
+app.post('/api/products/smart-find', optionalAuth, async (req: AuthRequest, res) => {
+  const parsed = z
+    .object({
+      skinType: z.string().max(40).optional(),
+      concerns: z.array(z.string().max(60)).max(20).optional(),
+      goals: z.array(z.string().max(60)).max(20).optional(),
+      budgetMaxIrr: z.number().min(0).max(500_000_000).optional(),
+      allergies: z.array(z.string().max(80)).max(20).optional(),
+      desiredIngredients: z.array(z.string().max(80)).max(20).optional(),
+      avoidedIngredients: z.array(z.string().max(80)).max(20).optional(),
+      preferredCategories: z.array(z.string().max(60)).max(15).optional(),
+      currentProductIds: z.array(z.number().int().positive()).max(30).optional(),
+      isPregnant: z.boolean().optional(),
+      isBreastfeeding: z.boolean().optional(),
+      sensitivityLevel: z.string().max(30).optional(),
+      limit: z.number().int().min(1).max(20).optional(),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'اطلاعات فیلتر محصول‌یاب نامعتبر است.' });
+  try {
+    const catalogRows = await db.select().from(products);
+    const result = findSmartProducts(parsed.data, catalogRows);
+    res.json(result);
+  } catch (error) {
+    console.error('Smart product finder error:', error);
+    res.status(500).json({ error: 'Failed to find matching products' });
+  }
+});
+
 // JSON 404 for unknown /api routes so frontend errors never receive HTML pages
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'API endpoint not found' });
@@ -7712,6 +9711,7 @@ async function runMaintenanceCleanup() {
     }
     await db.delete(assessments).where(lt(assessments.expiresAt, now));
     await db.delete(otpCodes).where(lt(otpCodes.expiresAt, new Date(now.getTime() - 24 * 60 * 60_000)));
+    await retryDueSmsLogs(20);
   } catch (err) {
     console.warn('Scheduled maintenance cleanup notice:', err instanceof Error ? err.message : err);
   }
@@ -7849,7 +9849,7 @@ async function startServer() {
   const shutdown = (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    console.log(`Received ${signal}; shutting down Cafe Beauty server gracefully...`);
+    console.log(`Received ${signal}; shutting down cafebioty server gracefully...`);
     clearInterval(maintenanceTimer);
     httpServer.close(() => {
       createPool()
@@ -7864,7 +9864,7 @@ async function startServer() {
   process.on('SIGINT', () => shutdown('SIGINT'));
 
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Cafe Beauty server listening on http://0.0.0.0:${PORT}`);
+    console.log(`cafebioty server listening on http://0.0.0.0:${PORT}`);
     void ensureDatabaseSeeded()
       .then(() => runMaintenanceCleanup())
       .catch((err) => console.warn('Initial warmup notice:', err instanceof Error ? err.message : err));

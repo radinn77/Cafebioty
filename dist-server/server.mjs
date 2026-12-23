@@ -14,7 +14,7 @@ import zlib from "zlib";
 import path2 from "path";
 import { fileURLToPath } from "url";
 import { createServer as createViteServer } from "vite";
-import { and as and2, asc, count as count2, desc, eq as eq4, gte, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and as and3, asc as asc2, count as count2, desc, eq as eq5, gte, inArray, isNull as isNull2, lt, ne, or as or2, sql } from "drizzle-orm";
 import { z } from "zod";
 
 // src/db/index.ts
@@ -32,11 +32,15 @@ __export(schema_exports, {
   cartItems: () => cartItems,
   communityReplies: () => communityReplies,
   communityTopics: () => communityTopics,
+  inventoryMovements: () => inventoryMovements,
+  orderFinancialSnapshots: () => orderFinancialSnapshots,
+  orderStatusHistory: () => orderStatusHistory,
   orders: () => orders,
   otpCodes: () => otpCodes,
   productReviews: () => productReviews,
   products: () => products,
   promoCodes: () => promoCodes,
+  refillTrackers: () => refillTrackers,
   reminders: () => reminders,
   routineLogs: () => routineLogs,
   routineSteps: () => routineSteps,
@@ -45,10 +49,13 @@ __export(schema_exports, {
   routinesRelations: () => routinesRelations,
   savedAddresses: () => savedAddresses,
   scientificIngredients: () => scientificIngredients,
+  shippingRules: () => shippingRules,
   skinJourneyEntries: () => skinJourneyEntries,
   skinProfiles: () => skinProfiles,
   skinProgressCheckins: () => skinProgressCheckins,
   skinTrackingStates: () => skinTrackingStates,
+  smsDeliveryLogs: () => smsDeliveryLogs,
+  storeSettings: () => storeSettings,
   storefrontConfig: () => storefrontConfig,
   topicVotes: () => topicVotes,
   users: () => users,
@@ -112,6 +119,7 @@ var savedAddresses = pgTable(
     fullName: text("full_name").notNull(),
     phone: text("phone").notNull(),
     address: text("address").notNull(),
+    province: text("province").default("").notNull(),
     city: text("city").notNull(),
     postalCode: text("postal_code").notNull(),
     isDefault: boolean("is_default").default(false).notNull(),
@@ -209,9 +217,14 @@ var products = pgTable(
     contraindicatedFlags: jsonb("contraindicated_flags").$type().default([]).notNull(),
     priceUsd: integer("price_usd").notNull(),
     priceIrr: integer("price_irr").notNull(),
+    purchaseCostIrr: integer("purchase_cost_irr").default(0).notNull(),
     discountPercent: integer("discount_percent").default(0).notNull(),
     variants: jsonb("variants").$type().notNull(),
     stock: integer("stock").default(25).notNull(),
+    lowStockThreshold: integer("low_stock_threshold").default(5).notNull(),
+    weightGrams: integer("weight_grams").default(150).notNull(),
+    volumeMl: integer("volume_ml").default(50).notNull(),
+    disablePurchaseOutOfStock: boolean("disable_purchase_out_of_stock").default(true).notNull(),
     isAvailable: boolean("is_available").default(true).notNull(),
     status: text("status").default("active").notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull()
@@ -365,6 +378,11 @@ var orders = pgTable(
     subtotalIrr: integer("subtotal_irr").default(0).notNull(),
     discountIrr: integer("discount_irr").default(0).notNull(),
     shippingFeeIrr: integer("shipping_fee_irr").default(0).notNull(),
+    actualShippingCostIrr: integer("actual_shipping_cost_irr").default(0).notNull(),
+    packagingCostIrr: integer("packaging_cost_irr").default(0).notNull(),
+    totalWeightGrams: integer("total_weight_grams").default(0).notNull(),
+    shippingMethod: text("shipping_method").default("pishtaz").notNull(),
+    province: text("province").default("").notNull(),
     totalIrr: integer("total_irr").default(0).notNull(),
     promoCode: text("promo_code"),
     freeShippingApplied: boolean("free_shipping_applied").default(false).notNull(),
@@ -374,6 +392,12 @@ var orders = pgTable(
     zarinpalAuthority: text("zarinpal_authority"),
     zarinpalRefId: text("zarinpal_ref_id"),
     status: text("status").default("confirmed").notNull(),
+    adminNote: text("admin_note").default("").notNull(),
+    stockRestored: boolean("stock_restored").default(false).notNull(),
+    carrierProvider: text("carrier_provider").default("iran_post").notNull(),
+    carrierTrackingCode: text("carrier_tracking_code"),
+    carrierStatus: text("carrier_status").default("not_submitted").notNull(),
+    carrierLastSyncedAt: timestamp("carrier_last_synced_at"),
     shippingDetails: jsonb("shipping_details").$type().notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull()
   },
@@ -585,6 +609,141 @@ var routineStepsRelations = relations(routineSteps, ({ one }) => ({
     references: [products.id]
   })
 }));
+var orderStatusHistory = pgTable(
+  "order_status_history",
+  {
+    id: serial("id").primaryKey(),
+    orderId: integer("order_id").references(() => orders.id, { onDelete: "cascade" }).notNull(),
+    fromStatus: text("from_status").notNull(),
+    toStatus: text("to_status").notNull(),
+    changedByUserId: integer("changed_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    actorRole: text("actor_role").default("system").notNull(),
+    note: text("note").default("").notNull(),
+    smsTriggered: boolean("sms_triggered").default(false).notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull()
+  },
+  (table) => [index("idx_order_history_order_created").on(table.orderId, table.createdAt)]
+);
+var orderFinancialSnapshots = pgTable(
+  "order_financial_snapshots",
+  {
+    id: serial("id").primaryKey(),
+    orderId: integer("order_id").references(() => orders.id, { onDelete: "cascade" }).notNull(),
+    productId: integer("product_id").references(() => products.id, { onDelete: "set null" }),
+    productNameFa: text("product_name_fa").notNull(),
+    productNameEn: text("product_name_en").notNull(),
+    category: text("category").default("general").notNull(),
+    quantity: integer("quantity").notNull(),
+    unitCostIrr: integer("unit_cost_irr").default(0).notNull(),
+    unitSaleIrr: integer("unit_sale_irr").default(0).notNull(),
+    unitDiscountIrr: integer("unit_discount_irr").default(0).notNull(),
+    lineRevenueIrr: integer("line_revenue_irr").default(0).notNull(),
+    lineCostIrr: integer("line_cost_irr").default(0).notNull(),
+    lineGrossProfitIrr: integer("line_gross_profit_irr").default(0).notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull()
+  },
+  (table) => [
+    index("idx_order_fin_order").on(table.orderId),
+    index("idx_order_fin_product").on(table.productId),
+    index("idx_order_fin_created").on(table.createdAt)
+  ]
+);
+var inventoryMovements = pgTable(
+  "inventory_movements",
+  {
+    id: serial("id").primaryKey(),
+    productId: integer("product_id").references(() => products.id, { onDelete: "cascade" }).notNull(),
+    orderId: integer("order_id").references(() => orders.id, { onDelete: "set null" }),
+    movementType: text("movement_type").notNull(),
+    delta: integer("delta").notNull(),
+    stockBefore: integer("stock_before").notNull(),
+    stockAfter: integer("stock_after").notNull(),
+    reason: text("reason").default("").notNull(),
+    actorUserId: integer("actor_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at").defaultNow().notNull()
+  },
+  (table) => [
+    index("idx_inv_mov_product_created").on(table.productId, table.createdAt),
+    index("idx_inv_mov_order").on(table.orderId)
+  ]
+);
+var shippingRules = pgTable(
+  "shipping_rules",
+  {
+    id: serial("id").primaryKey(),
+    nameFa: text("name_fa").notNull(),
+    nameEn: text("name_en").notNull(),
+    methodCode: text("method_code").default("pishtaz").notNull(),
+    province: text("province").default("").notNull(),
+    city: text("city").default("").notNull(),
+    baseFeeIrr: integer("base_fee_irr").default(65e3).notNull(),
+    perKgFeeIrr: integer("per_kg_fee_irr").default(25e3).notNull(),
+    freeThresholdIrr: integer("free_threshold_irr").default(0).notNull(),
+    estimatedDaysFa: text("estimated_days_fa").default("\u06F2 \u062A\u0627 \u06F4 \u0631\u0648\u0632 \u06A9\u0627\u0631\u06CC").notNull(),
+    estimatedDaysEn: text("estimated_days_en").default("2-4 business days").notNull(),
+    isActive: boolean("is_active").default(true).notNull(),
+    isDefault: boolean("is_default").default(false).notNull(),
+    sortOrder: integer("sort_order").default(0).notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull()
+  },
+  (table) => [index("idx_shipping_rules_method_active").on(table.methodCode, table.isActive)]
+);
+var storeSettings = pgTable("store_settings", {
+  id: serial("id").primaryKey(),
+  key: text("key").notNull().unique(),
+  config: jsonb("config").$type().notNull(),
+  updatedByUserId: integer("updated_by_user_id").references(() => users.id, { onDelete: "set null" }),
+  updatedAt: timestamp("updated_at").defaultNow().notNull()
+});
+var smsDeliveryLogs = pgTable(
+  "sms_delivery_logs",
+  {
+    id: serial("id").primaryKey(),
+    dedupeKey: text("dedupe_key").notNull().unique(),
+    orderId: integer("order_id").references(() => orders.id, { onDelete: "cascade" }),
+    recipientRole: text("recipient_role").notNull(),
+    // 'admin' | 'customer'
+    recipientPhone: text("recipient_phone").notNull(),
+    eventType: text("event_type").notNull(),
+    // 'order_confirmed' | 'status_change' | 'tracking_code'
+    messageBody: text("message_body").notNull(),
+    status: text("status").default("pending").notNull(),
+    // 'pending' | 'sent' | 'failed' | 'skipped'
+    attempts: integer("attempts").default(0).notNull(),
+    maxAttempts: integer("max_attempts").default(3).notNull(),
+    lastError: text("last_error"),
+    providerMessageId: text("provider_message_id"),
+    nextRetryAt: timestamp("next_retry_at"),
+    sentAt: timestamp("sent_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull()
+  },
+  (table) => [
+    index("idx_sms_logs_order").on(table.orderId),
+    index("idx_sms_logs_status_retry").on(table.status, table.nextRetryAt)
+  ]
+);
+var refillTrackers = pgTable(
+  "refill_trackers",
+  {
+    id: serial("id").primaryKey(),
+    userId: integer("user_id").references(() => users.id, { onDelete: "cascade" }).notNull(),
+    productId: integer("product_id").references(() => products.id, { onDelete: "cascade" }).notNull(),
+    volumeMl: integer("volume_ml").default(50).notNull(),
+    firstUsedDate: text("first_used_date").notNull(),
+    usesPerDay: integer("uses_per_day").default(1).notNull(),
+    doseMlPerUse: text("dose_ml_per_use").default("1").notNull(),
+    notifyBeforeDays: integer("notify_before_days").default(7).notNull(),
+    isActive: boolean("is_active").default(true).notNull(),
+    lastNotifiedAt: timestamp("last_notified_at"),
+    notes: text("notes").default("").notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull()
+  },
+  (table) => [
+    uniqueIndex("idx_refill_user_product").on(table.userId, table.productId),
+    index("idx_refill_user_active").on(table.userId, table.isActive)
+  ]
+);
 
 // src/db/index.ts
 var TRANSIENT_IDLE_CODES = /* @__PURE__ */ new Set(["ECONNRESET", "ETIMEDOUT", "EPIPE", "57P01", "57P02", "57P03"]);
@@ -2176,6 +2335,201 @@ function evaluatePromoForCart(params) {
   };
 }
 
+// src/lib/orderWorkflow.ts
+var ORDER_STATUS_META = {
+  awaiting_payment: {
+    value: "awaiting_payment",
+    fa: "\u062B\u0628\u062A \u0633\u0641\u0627\u0631\u0634 (\u062F\u0631 \u0627\u0646\u062A\u0638\u0627\u0631 \u067E\u0631\u062F\u0627\u062E\u062A)",
+    en: "Order Placed (Awaiting Payment)",
+    shortFa: "\u062B\u0628\u062A \u0633\u0641\u0627\u0631\u0634",
+    shortEn: "Placed",
+    stepOrder: 0,
+    smsImportant: false
+  },
+  confirmed: {
+    value: "confirmed",
+    fa: "\u062A\u0623\u06CC\u06CC\u062F \u067E\u0631\u062F\u0627\u062E\u062A",
+    en: "Payment Confirmed",
+    shortFa: "\u062A\u0623\u06CC\u06CC\u062F \u067E\u0631\u062F\u0627\u062E\u062A",
+    shortEn: "Confirmed",
+    stepOrder: 1,
+    smsImportant: true
+  },
+  preparing: {
+    value: "preparing",
+    fa: "\u0622\u0645\u0627\u062F\u0647\u200C\u0633\u0627\u0632\u06CC \u0633\u0641\u0627\u0631\u0634",
+    en: "Preparing Order",
+    shortFa: "\u0622\u0645\u0627\u062F\u0647\u200C\u0633\u0627\u0632\u06CC",
+    shortEn: "Preparing",
+    stepOrder: 2,
+    smsImportant: true
+  },
+  handed_to_carrier: {
+    value: "handed_to_carrier",
+    fa: "\u062A\u062D\u0648\u06CC\u0644 \u0628\u0647 \u0634\u0631\u06A9\u062A \u062D\u0645\u0644\u200C\u0648\u0646\u0642\u0644",
+    en: "Handed to Carrier",
+    shortFa: "\u062A\u062D\u0648\u06CC\u0644 \u0628\u0647 \u067E\u0633\u062A",
+    shortEn: "With Carrier",
+    stepOrder: 3,
+    smsImportant: true
+  },
+  shipped: {
+    value: "shipped",
+    fa: "\u0627\u0631\u0633\u0627\u0644 \u0634\u062F\u0647",
+    en: "Shipped",
+    shortFa: "\u0627\u0631\u0633\u0627\u0644 \u0634\u062F\u0647",
+    shortEn: "Shipped",
+    stepOrder: 4,
+    smsImportant: true
+  },
+  out_for_delivery: {
+    value: "out_for_delivery",
+    fa: "\u062F\u0631 \u062D\u0627\u0644 \u062A\u0648\u0632\u06CC\u0639",
+    en: "Out for Delivery",
+    shortFa: "\u062F\u0631 \u062D\u0627\u0644 \u062A\u0648\u0632\u06CC\u0639",
+    shortEn: "Out for Delivery",
+    stepOrder: 5,
+    smsImportant: true
+  },
+  delivered: {
+    value: "delivered",
+    fa: "\u062A\u062D\u0648\u06CC\u0644 \u0645\u0634\u062A\u0631\u06CC",
+    en: "Delivered to Customer",
+    shortFa: "\u062A\u062D\u0648\u06CC\u0644 \u0645\u0634\u062A\u0631\u06CC",
+    shortEn: "Delivered",
+    stepOrder: 6,
+    smsImportant: true
+  },
+  cancelled: {
+    value: "cancelled",
+    fa: "\u0644\u063A\u0648 \u0634\u062F\u0647",
+    en: "Cancelled",
+    shortFa: "\u0644\u063A\u0648 \u0634\u062F\u0647",
+    shortEn: "Cancelled",
+    stepOrder: -1,
+    smsImportant: true
+  },
+  returned: {
+    value: "returned",
+    fa: "\u0645\u0631\u062C\u0648\u0639 \u0634\u062F\u0647",
+    en: "Returned",
+    shortFa: "\u0645\u0631\u062C\u0648\u0639 \u0634\u062F\u0647",
+    shortEn: "Returned",
+    stepOrder: -2,
+    smsImportant: true
+  }
+};
+var ORDER_STATUS_LIST = [
+  ORDER_STATUS_META.awaiting_payment,
+  ORDER_STATUS_META.confirmed,
+  ORDER_STATUS_META.preparing,
+  ORDER_STATUS_META.handed_to_carrier,
+  ORDER_STATUS_META.shipped,
+  ORDER_STATUS_META.out_for_delivery,
+  ORDER_STATUS_META.delivered,
+  ORDER_STATUS_META.cancelled,
+  ORDER_STATUS_META.returned
+];
+var ALLOWED_ORDER_TRANSITIONS = {
+  awaiting_payment: ["confirmed", "cancelled"],
+  confirmed: ["preparing", "handed_to_carrier", "shipped", "cancelled"],
+  preparing: ["handed_to_carrier", "shipped", "cancelled"],
+  handed_to_carrier: ["shipped", "out_for_delivery", "delivered", "returned"],
+  shipped: ["out_for_delivery", "delivered", "returned"],
+  out_for_delivery: ["delivered", "returned"],
+  delivered: ["returned"],
+  cancelled: [],
+  returned: []
+};
+function isValidOrderStatus(value) {
+  return Object.prototype.hasOwnProperty.call(ORDER_STATUS_META, value);
+}
+function canTransitionOrderStatus(from, to) {
+  if (!isValidOrderStatus(to)) return false;
+  if (from === to) return true;
+  if (!isValidOrderStatus(from)) return false;
+  return ALLOWED_ORDER_TRANSITIONS[from].includes(to);
+}
+function getOrderStatusLabelFa(status) {
+  return isValidOrderStatus(status) ? ORDER_STATUS_META[status].fa : status;
+}
+var SHIPPING_METHODS = [
+  {
+    code: "pishtaz",
+    labelFa: "\u067E\u0633\u062A \u067E\u06CC\u0634\u062A\u0627\u0632",
+    labelEn: "Pishtaz Post",
+    estimatedDaysFa: "\u06F2 \u062A\u0627 \u06F4 \u0631\u0648\u0632 \u06A9\u0627\u0631\u06CC",
+    estimatedDaysEn: "2-4 business days"
+  },
+  {
+    code: "special",
+    labelFa: "\u067E\u0633\u062A \u0648\u06CC\u0698\u0647",
+    labelEn: "Special Express Post",
+    estimatedDaysFa: "\u06F1 \u062A\u0627 \u06F2 \u0631\u0648\u0632 \u06A9\u0627\u0631\u06CC",
+    estimatedDaysEn: "1-2 business days"
+  },
+  {
+    code: "tipax",
+    labelFa: "\u062A\u06CC\u067E\u0627\u06A9\u0633",
+    labelEn: "Tipax Courier",
+    estimatedDaysFa: "\u06F1 \u062A\u0627 \u06F3 \u0631\u0648\u0632 \u06A9\u0627\u0631\u06CC",
+    estimatedDaysEn: "1-3 business days"
+  },
+  {
+    code: "express_city",
+    labelFa: "\u067E\u06CC\u06A9 \u0634\u0647\u0631\u06CC",
+    labelEn: "Same-Day City Courier",
+    estimatedDaysFa: "\u0647\u0645\u0627\u0646 \u0631\u0648\u0632 (\u0634\u0647\u0631 \u0645\u0628\u062F\u0627)",
+    estimatedDaysEn: "Same day (origin city)"
+  }
+];
+function normLoc(val) {
+  return String(val || "").trim().replace(/\u200c/g, " ").replace(/ي/g, "\u06CC").replace(/ك/g, "\u06A9").replace(/\s+/g, " ").toLowerCase();
+}
+function calculateShippingQuote(params) {
+  const targetMethod = (params.methodCode || "pishtaz").trim().toLowerCase();
+  const normProvince = normLoc(params.province);
+  const normCity = normLoc(params.city);
+  const subtotal = Math.max(0, Math.round(params.subtotalIrr || 0));
+  const totalWeightGrams = Math.max(0, Math.round(params.totalWeightGrams || 0));
+  const billableKg = totalWeightGrams > 0 ? Math.max(0.5, Math.ceil(totalWeightGrams / 500) * 0.5) : 0.5;
+  const activeRules = params.rules.filter(
+    (r) => r.isActive && (!r.methodCode || r.methodCode.toLowerCase() === targetMethod)
+  );
+  const cityMatch = normCity ? activeRules.find(
+    (r) => normLoc(r.city) === normCity && (!r.province || !normProvince || normLoc(r.province) === normProvince)
+  ) : void 0;
+  const provinceMatch = !cityMatch && normProvince ? activeRules.find((r) => !normLoc(r.city) && normLoc(r.province) === normProvince) : void 0;
+  const defaultMatch = !cityMatch && !provinceMatch ? activeRules.find((r) => r.isDefault || !normLoc(r.province) && !normLoc(r.city)) : void 0;
+  const matched = cityMatch || provinceMatch || defaultMatch;
+  const matchedRuleScope = cityMatch ? "city" : provinceMatch ? "province" : defaultMatch ? "default" : "storefront_fallback";
+  const methodMeta = SHIPPING_METHODS.find((m) => m.code === targetMethod) || SHIPPING_METHODS[0];
+  const baseFeeIrr = matched ? Math.max(0, Math.round(matched.baseFeeIrr || 0)) : Math.max(0, Math.round(params.fallbackFeeIrr ?? 65e3));
+  const perKgFeeIrr = matched ? Math.max(0, Math.round(matched.perKgFeeIrr || 0)) : 0;
+  const freeThresholdIrr = matched ? Math.max(0, Math.round(matched.freeThresholdIrr || 0)) : Math.max(0, Math.round(params.fallbackFreeThresholdIrr ?? 0));
+  const extraKg = Math.max(0, billableKg - 0.5);
+  const weightFeeIrr = perKgFeeIrr > 0 ? Math.round(extraKg * perKgFeeIrr) : 0;
+  const rawShippingIrr = baseFeeIrr + weightFeeIrr;
+  const freeShippingApplied = freeThresholdIrr > 0 && subtotal >= freeThresholdIrr;
+  const finalShippingIrr = freeShippingApplied ? 0 : rawShippingIrr;
+  return {
+    methodCode: targetMethod,
+    ruleNameFa: matched?.nameFa || methodMeta.labelFa,
+    ruleNameEn: matched?.nameEn || methodMeta.labelEn,
+    estimatedDaysFa: matched?.estimatedDaysFa || methodMeta.estimatedDaysFa,
+    estimatedDaysEn: matched?.estimatedDaysEn || methodMeta.estimatedDaysEn,
+    totalWeightGrams,
+    billableKg,
+    baseFeeIrr,
+    weightFeeIrr,
+    rawShippingIrr,
+    finalShippingIrr,
+    freeShippingApplied,
+    freeThresholdIrr,
+    matchedRuleScope
+  };
+}
+
 // src/lib/firebase-admin.ts
 import { initializeApp, getApps } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
@@ -2597,72 +2951,6 @@ ${code}
   const sent = await postKavenegarForm(apiKey, "sms/send.json", params);
   return { mode: "kavenegar_sms", messageId: sent.messageId };
 }
-async function sendKavenegarOrderConfirmedSms(phone, orderNumber, refId) {
-  const apiKey = getKavenegarApiKey();
-  if (!apiKey || !phone) return;
-  const receptor = toKavenegarReceptor(phone);
-  const template = (process.env.KAVENEGAR_ORDER_TEMPLATE || "").trim();
-  const sender = (process.env.KAVENEGAR_SENDER || "").trim();
-  try {
-    if (template) {
-      await postKavenegarForm(apiKey, "verify/lookup.json", {
-        receptor,
-        template,
-        token: orderNumber,
-        ...refId ? { token2: refId } : {},
-        type: "sms"
-      });
-      return;
-    }
-    if (sender) {
-      const refText = refId ? ` | \u06A9\u062F \u067E\u06CC\u06AF\u06CC\u0631\u06CC: ${refId}` : "";
-      await postKavenegarForm(apiKey, "sms/send.json", {
-        receptor,
-        sender,
-        message: `\u0633\u0641\u0627\u0631\u0634 ${orderNumber} \u062F\u0631 Cafe Beauty \u0628\u0627 \u0645\u0648\u0641\u0642\u06CC\u062A \u062B\u0628\u062A \u0648 \u067E\u0631\u062F\u0627\u062E\u062A \u0634\u062F.${refText}`
-      });
-    }
-  } catch (err) {
-    console.error("Kavenegar order SMS notification failed:", err);
-  }
-}
-var ORDER_STATUS_LABELS_FA = {
-  confirmed: "\u062A\u0627\u06CC\u06CC\u062F \u0634\u062F\u0647",
-  preparing: "\u062F\u0631 \u062D\u0627\u0644 \u0622\u0645\u0627\u062F\u0647\u200C\u0633\u0627\u0632\u06CC",
-  shipped: "\u062A\u062D\u0648\u06CC\u0644 \u0628\u0647 \u067E\u0633\u062A",
-  delivered: "\u062A\u062D\u0648\u06CC\u0644 \u062F\u0627\u062F\u0647 \u0634\u062F\u0647",
-  cancelled: "\u0644\u063A\u0648 \u0634\u062F\u0647"
-};
-async function sendKavenegarOrderStatusSms(phone, orderNumber, status) {
-  const apiKey = getKavenegarApiKey();
-  if (!apiKey || !phone) return;
-  const labelFa = ORDER_STATUS_LABELS_FA[status];
-  if (!labelFa) return;
-  const receptor = toKavenegarReceptor(phone);
-  const template = (process.env.KAVENEGAR_STATUS_TEMPLATE || "").trim();
-  const sender = (process.env.KAVENEGAR_SENDER || "").trim();
-  try {
-    if (template) {
-      await postKavenegarForm(apiKey, "verify/lookup.json", {
-        receptor,
-        template,
-        token: orderNumber,
-        token2: labelFa.replace(/\s+/g, "_"),
-        type: "sms"
-      });
-      return;
-    }
-    if (sender) {
-      await postKavenegarForm(apiKey, "sms/send.json", {
-        receptor,
-        sender,
-        message: `\u0648\u0636\u0639\u06CC\u062A \u0633\u0641\u0627\u0631\u0634 ${orderNumber} \u062F\u0631 Cafe Beauty \u0628\u0647 \xAB${labelFa}\xBB \u062A\u063A\u06CC\u06CC\u0631 \u06CC\u0627\u0641\u062A.`
-      });
-    }
-  } catch (err) {
-    console.error("Kavenegar order status SMS failed:", err);
-  }
-}
 async function checkKavenegarAccount() {
   const apiKey = getKavenegarApiKey();
   if (!apiKey) {
@@ -2704,6 +2992,620 @@ async function checkKavenegarAccount() {
       ok: false,
       error: err instanceof Error ? err.message : "Kavenegar connection failed"
     };
+  }
+}
+
+// server/services/postalCarrier.ts
+function getEnvValue(name) {
+  const val = (process.env[name] || "").trim();
+  if (!val || val.startsWith("MY_") || val === "YOUR_KEY_HERE") return null;
+  return val;
+}
+function getCarrierStatuses() {
+  const iranPostKey = getEnvValue("IRAN_POST_API_KEY");
+  const iranPostClientId = getEnvValue("IRAN_POST_CLIENT_ID");
+  const iranPostConfigured = Boolean(iranPostKey && iranPostClientId);
+  const tipaxKey = getEnvValue("TIPAX_API_KEY");
+  const tipaxConfigured = Boolean(tipaxKey);
+  return [
+    {
+      provider: "iran_post",
+      labelFa: "\u067E\u0633\u062A \u062C\u0645\u0647\u0648\u0631\u06CC \u0627\u0633\u0644\u0627\u0645\u06CC \u0627\u06CC\u0631\u0627\u0646 (\u067E\u06CC\u0634\u062A\u0627\u0632/\u0648\u06CC\u0698\u0647)",
+      labelEn: "Iran Post (Pishtaz / Special)",
+      configured: iranPostConfigured,
+      mode: iranPostConfigured ? "live_api" : "requires_credentials",
+      requiredEnvVars: ["IRAN_POST_API_KEY", "IRAN_POST_CLIENT_ID"],
+      messageFa: iranPostConfigured ? "\u06A9\u0644\u06CC\u062F\u0647\u0627\u06CC \u0648\u0628\u200C\u0633\u0631\u0648\u06CC\u0633 \u067E\u0633\u062A \u0627\u06CC\u0631\u0627\u0646 \u062A\u0646\u0638\u06CC\u0645 \u0634\u062F\u0647 \u0627\u0633\u062A." : "\u0628\u0631\u0627\u06CC \u062B\u0628\u062A \u062E\u0648\u062F\u06A9\u0627\u0631 \u0645\u0631\u0633\u0648\u0644\u0647 \u0648 \u062F\u0631\u06CC\u0627\u0641\u062A \u0628\u0627\u0631\u06A9\u062F \u0631\u0633\u0645\u06CC \u0627\u0632 \u0627\u062F\u0627\u0631\u0647 \u067E\u0633\u062A\u060C \u0645\u062A\u063A\u06CC\u0631\u0647\u0627\u06CC IRAN_POST_API_KEY \u0648 IRAN_POST_CLIENT_ID \u0628\u0627\u06CC\u062F \u062A\u0646\u0638\u06CC\u0645 \u0634\u0648\u0646\u062F. \u0641\u0639\u0644\u0627\u064B \u0645\u06CC\u200C\u062A\u0648\u0627\u0646\u06CC\u062F \u06A9\u062F \u0631\u0647\u06AF\u06CC\u0631\u06CC \u0648\u0627\u0642\u0639\u06CC \u0631\u0627 \u0628\u0647 \u0635\u0648\u0631\u062A \u062F\u0633\u062A\u06CC \u062B\u0628\u062A \u06A9\u0646\u06CC\u062F.",
+      messageEn: iranPostConfigured ? "Iran Post API credentials are configured." : "Set IRAN_POST_API_KEY and IRAN_POST_CLIENT_ID to enable automated Iran Post dispatch. You can record real tracking codes manually in the meantime."
+    },
+    {
+      provider: "tipax",
+      labelFa: "\u062A\u06CC\u067E\u0627\u06A9\u0633",
+      labelEn: "Tipax Courier",
+      configured: tipaxConfigured,
+      mode: tipaxConfigured ? "live_api" : "requires_credentials",
+      requiredEnvVars: ["TIPAX_API_KEY"],
+      messageFa: tipaxConfigured ? "\u06A9\u0644\u06CC\u062F \u0648\u0628\u200C\u0633\u0631\u0648\u06CC\u0633 \u062A\u06CC\u067E\u0627\u06A9\u0633 \u062A\u0646\u0638\u06CC\u0645 \u0634\u062F\u0647 \u0627\u0633\u062A." : "\u0628\u0631\u0627\u06CC \u062B\u0628\u062A \u062E\u0648\u062F\u06A9\u0627\u0631 \u0648 \u0631\u0647\u06AF\u06CC\u0631\u06CC \u0644\u062D\u0638\u0647\u200C\u0627\u06CC \u062A\u06CC\u067E\u0627\u06A9\u0633\u060C \u0645\u062A\u063A\u06CC\u0631 TIPAX_API_KEY \u0628\u0627\u06CC\u062F \u062A\u0646\u0638\u06CC\u0645 \u0634\u0648\u062F. \u0641\u0639\u0644\u0627\u064B \u0645\u06CC\u200C\u062A\u0648\u0627\u0646\u06CC\u062F \u06A9\u062F \u0631\u0647\u06AF\u06CC\u0631\u06CC \u0648\u0627\u0642\u0639\u06CC \u0631\u0627 \u062F\u0633\u062A\u06CC \u0648\u0627\u0631\u062F \u06A9\u0646\u06CC\u062F.",
+      messageEn: tipaxConfigured ? "Tipax API key is configured." : "Set TIPAX_API_KEY to enable automated Tipax integration. Manual tracking entry remains available."
+    },
+    {
+      provider: "manual",
+      labelFa: "\u062B\u0628\u062A \u062F\u0633\u062A\u06CC \u06A9\u062F \u0631\u0647\u06AF\u06CC\u0631\u06CC / \u067E\u06CC\u06A9 \u0634\u0647\u0631\u06CC",
+      labelEn: "Manual Tracking / Local Courier",
+      configured: true,
+      mode: "manual",
+      requiredEnvVars: [],
+      messageFa: "\u062B\u0628\u062A \u062F\u0633\u062A\u06CC \u06A9\u062F \u0631\u0647\u06AF\u06CC\u0631\u06CC \u0648\u0627\u0642\u0639\u06CC \u067E\u0633\u062A \u06CC\u0627 \u067E\u06CC\u06A9 \u0628\u062F\u0648\u0646 \u0646\u06CC\u0627\u0632 \u0628\u0647 \u06A9\u0644\u06CC\u062F API \u0641\u0639\u0627\u0644 \u0627\u0633\u062A.",
+      messageEn: "Manual real tracking code entry works with zero external credentials."
+    }
+  ];
+}
+function mapExternalStatusToOrderStatus(rawStatus) {
+  const s = rawStatus.toLowerCase();
+  if (s.includes("deliver") && !s.includes("out")) return "delivered";
+  if (s.includes("\u062A\u062D\u0648\u06CC\u0644 \u0634\u062F\u0647") || s.includes("\u062A\u062D\u0648\u06CC\u0644 \u0628\u0647 \u06AF\u06CC\u0631\u0646\u062F\u0647")) return "delivered";
+  if (s.includes("out_for_delivery") || s.includes("\u062A\u0648\u0632\u06CC\u0639") || s.includes("\u0645\u0627\u0645\u0648\u0631")) return "out_for_delivery";
+  if (s.includes("return") || s.includes("\u0645\u0631\u062C\u0648\u0639") || s.includes("\u0639\u0648\u062F\u062A")) return "returned";
+  if (s.includes("transit") || s.includes("\u0631\u0647\u0633\u067E\u0627\u0631") || s.includes("\u0627\u0631\u0633\u0627\u0644")) return "shipped";
+  if (s.includes("accepted") || s.includes("\u0642\u0628\u0648\u0644") || s.includes("picked")) return "handed_to_carrier";
+  return void 0;
+}
+async function submitShipmentToCarrier(req) {
+  const manualCode = (req.manualTrackingCode || "").trim();
+  if (req.provider === "manual" || manualCode) {
+    if (!manualCode) {
+      return {
+        ok: false,
+        status: "error",
+        provider: req.provider,
+        carrierStatus: "missing_tracking_code",
+        messageFa: "\u0628\u0631\u0627\u06CC \u062B\u0628\u062A \u062F\u0633\u062A\u06CC \u0645\u0631\u0633\u0648\u0644\u0647\u060C \u06A9\u062F \u0631\u0647\u06AF\u06CC\u0631\u06CC \u0648\u0627\u0642\u0639\u06CC \u067E\u0633\u062A \u06CC\u0627 \u067E\u06CC\u06A9 \u0631\u0627 \u0648\u0627\u0631\u062F \u06A9\u0646\u06CC\u062F.",
+        messageEn: "Enter a real tracking code to record a manual shipment."
+      };
+    }
+    if (manualCode.length < 4 || manualCode.length > 64) {
+      return {
+        ok: false,
+        status: "error",
+        provider: req.provider,
+        carrierStatus: "invalid_tracking_code",
+        messageFa: "\u06A9\u062F \u0631\u0647\u06AF\u06CC\u0631\u06CC \u0648\u0627\u0631\u062F\u0634\u062F\u0647 \u0645\u0639\u062A\u0628\u0631 \u0646\u06CC\u0633\u062A (\u0628\u0627\u06CC\u062F \u0628\u06CC\u0646 \u06F4 \u062A\u0627 \u06F6\u06F4 \u06A9\u0627\u0631\u0627\u06A9\u062A\u0631 \u0628\u0627\u0634\u062F).",
+        messageEn: "Tracking code must be between 4 and 64 characters."
+      };
+    }
+    return {
+      ok: true,
+      status: "manual_recorded",
+      provider: req.provider,
+      trackingCode: manualCode,
+      carrierStatus: "handed_to_carrier",
+      suggestedOrderStatus: "handed_to_carrier",
+      messageFa: "\u06A9\u062F \u0631\u0647\u06AF\u06CC\u0631\u06CC \u0648\u0627\u0642\u0639\u06CC \u0645\u0631\u0633\u0648\u0644\u0647 \u0628\u0627 \u0645\u0648\u0641\u0642\u06CC\u062A \u062B\u0628\u062A \u0634\u062F.",
+      messageEn: "Real carrier tracking code recorded successfully."
+    };
+  }
+  if (req.provider === "iran_post") {
+    const apiKey = getEnvValue("IRAN_POST_API_KEY");
+    const clientId = getEnvValue("IRAN_POST_CLIENT_ID");
+    const baseUrl = getEnvValue("IRAN_POST_API_URL") || "https://api.post.ir/v1";
+    if (!apiKey || !clientId) {
+      return {
+        ok: false,
+        status: "requires_credentials",
+        provider: "iran_post",
+        carrierStatus: "requires_credentials",
+        requiredEnvVars: ["IRAN_POST_API_KEY", "IRAN_POST_CLIENT_ID"],
+        messageFa: "\u0627\u062A\u0635\u0627\u0644 \u0645\u0633\u062A\u0642\u06CC\u0645 \u0628\u0647 \u0648\u0628\u200C\u0633\u0631\u0648\u06CC\u0633 \u067E\u0633\u062A \u0627\u06CC\u0631\u0627\u0646 \u0646\u06CC\u0627\u0632\u0645\u0646\u062F \u062A\u0646\u0638\u06CC\u0645 IRAN_POST_API_KEY \u0648 IRAN_POST_CLIENT_ID \u062F\u0631 \u0633\u0631\u0648\u0631 \u0627\u0633\u062A. \u0647\u06CC\u0686 \u06A9\u062F \u0631\u0647\u06AF\u06CC\u0631\u06CC \u0646\u0645\u0627\u06CC\u0634\u06CC \u062A\u0648\u0644\u06CC\u062F \u0646\u0645\u06CC\u200C\u0634\u0648\u062F\u061B \u0645\u06CC\u200C\u062A\u0648\u0627\u0646\u06CC\u062F \u06A9\u062F \u0631\u0647\u06AF\u06CC\u0631\u06CC \u0648\u0627\u0642\u0639\u06CC \u0631\u0633\u06CC\u062F \u067E\u0633\u062A\u06CC \u0631\u0627 \u0628\u0647 \u0635\u0648\u0631\u062A \u062F\u0633\u062A\u06CC \u062B\u0628\u062A \u06A9\u0646\u06CC\u062F.",
+        messageEn: "Iran Post API requires IRAN_POST_API_KEY and IRAN_POST_CLIENT_ID on the server. No fake tracking code was generated; record the real receipt tracking code manually."
+      };
+    }
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 1e4);
+      const res = await fetch(`${baseUrl.replace(/\/$/, "")}/shipments`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "X-API-Key": apiKey,
+          "X-Client-Id": clientId
+        },
+        body: JSON.stringify({
+          reference: req.orderNumber,
+          weightGrams: Math.max(50, req.weightGrams),
+          valueIrr: Math.max(0, req.declaredValueIrr),
+          sender: {
+            name: req.senderName,
+            phone: req.senderPhone,
+            address: req.senderAddress,
+            postalCode: req.senderPostalCode
+          },
+          recipient: {
+            name: req.recipientName,
+            phone: req.recipientPhone,
+            province: req.recipientProvince,
+            city: req.recipientCity,
+            address: req.recipientAddress,
+            postalCode: req.recipientPostalCode
+          }
+        }),
+        signal: controller.signal
+      }).finally(() => clearTimeout(timer));
+      const data = await res.json().catch(() => null);
+      const trackingCode = String(data?.trackingCode || data?.barcode || data?.parcelCode || "").trim();
+      if (!res.ok || !trackingCode) {
+        return {
+          ok: false,
+          status: "error",
+          provider: "iran_post",
+          carrierStatus: "api_error",
+          messageFa: `\u067E\u0627\u0633\u062E \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0632 \u0633\u0631\u0648\u06CC\u0633 \u067E\u0633\u062A \u0627\u06CC\u0631\u0627\u0646 (${res.status}). \u0644\u0637\u0641\u0627\u064B \u062A\u0646\u0638\u06CC\u0645\u0627\u062A \u0642\u0631\u0627\u0631\u062F\u0627\u062F \u067E\u0633\u062A\u06CC \u06CC\u0627 \u062B\u0628\u062A \u062F\u0633\u062A\u06CC \u0631\u0627 \u0628\u0631\u0631\u0633\u06CC \u06A9\u0646\u06CC\u062F.`,
+          messageEn: `Iran Post API rejected the shipment (${res.status}).`
+        };
+      }
+      return {
+        ok: true,
+        status: "submitted",
+        provider: "iran_post",
+        trackingCode,
+        carrierStatus: String(data?.status || "accepted"),
+        suggestedOrderStatus: "handed_to_carrier",
+        messageFa: "\u0645\u0631\u0633\u0648\u0644\u0647 \u062F\u0631 \u0648\u0628\u200C\u0633\u0631\u0648\u06CC\u0633 \u067E\u0633\u062A \u0627\u06CC\u0631\u0627\u0646 \u062B\u0628\u062A \u0648 \u0628\u0627\u0631\u06A9\u062F \u0631\u0633\u0645\u06CC \u062F\u0631\u06CC\u0627\u0641\u062A \u0634\u062F.",
+        messageEn: "Shipment submitted to Iran Post and official barcode received."
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        status: "error",
+        provider: "iran_post",
+        carrierStatus: "network_error",
+        messageFa: `\u062E\u0637\u0627 \u062F\u0631 \u0627\u0631\u062A\u0628\u0627\u0637 \u0628\u0627 \u0633\u0631\u0648\u0631 \u067E\u0633\u062A \u0627\u06CC\u0631\u0627\u0646: ${err instanceof Error ? err.message : "\u062E\u0637\u0627\u06CC \u0634\u0628\u06A9\u0647"}`,
+        messageEn: `Failed to reach Iran Post API: ${err instanceof Error ? err.message : "network error"}`
+      };
+    }
+  }
+  const tipaxKey = getEnvValue("TIPAX_API_KEY");
+  const tipaxBaseUrl = getEnvValue("TIPAX_API_URL") || "https://api.tipaxco.com/api/v2";
+  if (!tipaxKey) {
+    return {
+      ok: false,
+      status: "requires_credentials",
+      provider: "tipax",
+      carrierStatus: "requires_credentials",
+      requiredEnvVars: ["TIPAX_API_KEY"],
+      messageFa: "\u0627\u062A\u0635\u0627\u0644 \u0645\u0633\u062A\u0642\u06CC\u0645 \u0628\u0647 \u0648\u0628\u200C\u0633\u0631\u0648\u06CC\u0633 \u062A\u06CC\u067E\u0627\u06A9\u0633 \u0646\u06CC\u0627\u0632\u0645\u0646\u062F \u062A\u0646\u0638\u06CC\u0645 TIPAX_API_KEY \u062F\u0631 \u0633\u0631\u0648\u0631 \u0627\u0633\u062A. \u0647\u06CC\u0686 \u06A9\u062F \u0631\u0647\u06AF\u06CC\u0631\u06CC \u0646\u0645\u0627\u06CC\u0634\u06CC \u062A\u0648\u0644\u06CC\u062F \u0646\u0645\u06CC\u200C\u0634\u0648\u062F\u061B \u0645\u06CC\u200C\u062A\u0648\u0627\u0646\u06CC\u062F \u06A9\u062F \u0631\u0647\u06AF\u06CC\u0631\u06CC \u0648\u0627\u0642\u0639\u06CC \u0631\u0627 \u062F\u0633\u062A\u06CC \u062B\u0628\u062A \u06A9\u0646\u06CC\u062F.",
+      messageEn: "Tipax API requires TIPAX_API_KEY on the server. No fake tracking code was generated; record the real code manually."
+    };
+  }
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1e4);
+    const res = await fetch(`${tipaxBaseUrl.replace(/\/$/, "")}/orders`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Authorization: `Bearer ${tipaxKey}`
+      },
+      body: JSON.stringify({
+        orderReference: req.orderNumber,
+        weightKg: Math.max(0.1, Number((req.weightGrams / 1e3).toFixed(2))),
+        declaredValueIrr: req.declaredValueIrr,
+        sender: {
+          name: req.senderName,
+          phone: req.senderPhone,
+          address: req.senderAddress,
+          postalCode: req.senderPostalCode
+        },
+        receiver: {
+          name: req.recipientName,
+          phone: req.recipientPhone,
+          province: req.recipientProvince,
+          city: req.recipientCity,
+          address: req.recipientAddress,
+          postalCode: req.recipientPostalCode
+        }
+      }),
+      signal: controller.signal
+    }).finally(() => clearTimeout(timer));
+    const data = await res.json().catch(() => null);
+    const trackingCode = String(data?.trackingCode || data?.contractNumber || data?.barcode || "").trim();
+    if (!res.ok || !trackingCode) {
+      return {
+        ok: false,
+        status: "error",
+        provider: "tipax",
+        carrierStatus: "api_error",
+        messageFa: `\u067E\u0627\u0633\u062E \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0632 \u0633\u0631\u0648\u06CC\u0633 \u062A\u06CC\u067E\u0627\u06A9\u0633 (${res.status}).`,
+        messageEn: `Tipax API rejected the shipment (${res.status}).`
+      };
+    }
+    return {
+      ok: true,
+      status: "submitted",
+      provider: "tipax",
+      trackingCode,
+      carrierStatus: String(data?.status || "accepted"),
+      suggestedOrderStatus: "handed_to_carrier",
+      messageFa: "\u0645\u0631\u0633\u0648\u0644\u0647 \u062F\u0631 \u0633\u0631\u0648\u06CC\u0633 \u062A\u06CC\u067E\u0627\u06A9\u0633 \u062B\u0628\u062A \u0648 \u06A9\u062F \u0631\u0647\u06AF\u06CC\u0631\u06CC \u0631\u0633\u0645\u06CC \u062F\u0631\u06CC\u0627\u0641\u062A \u0634\u062F.",
+      messageEn: "Shipment submitted to Tipax successfully."
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: "error",
+      provider: "tipax",
+      carrierStatus: "network_error",
+      messageFa: `\u062E\u0637\u0627 \u062F\u0631 \u0627\u0631\u062A\u0628\u0627\u0637 \u0628\u0627 \u062A\u06CC\u067E\u0627\u06A9\u0633: ${err instanceof Error ? err.message : "\u062E\u0637\u0627\u06CC \u0634\u0628\u06A9\u0647"}`,
+      messageEn: `Failed to reach Tipax API: ${err instanceof Error ? err.message : "network error"}`
+    };
+  }
+}
+async function syncShipmentStatusFromCarrier(params) {
+  const code = params.trackingCode.trim();
+  if (!code) {
+    return {
+      ok: false,
+      status: "error",
+      provider: params.provider,
+      trackingCode: "",
+      carrierStatus: "missing_tracking_code",
+      messageFa: "\u06A9\u062F \u0631\u0647\u06AF\u06CC\u0631\u06CC \u0628\u0631\u0627\u06CC \u0627\u0633\u062A\u0639\u0644\u0627\u0645 \u0648\u0636\u0639\u06CC\u062A \u062B\u0628\u062A \u0646\u0634\u062F\u0647 \u0627\u0633\u062A.",
+      messageEn: "No tracking code recorded for this order."
+    };
+  }
+  if (params.provider === "manual") {
+    return {
+      ok: false,
+      status: "manual_only",
+      provider: "manual",
+      trackingCode: code,
+      carrierStatus: "manual_tracking",
+      messageFa: "\u0627\u06CC\u0646 \u0633\u0641\u0627\u0631\u0634 \u0628\u0647 \u0635\u0648\u0631\u062A \u062F\u0633\u062A\u06CC \u062B\u0628\u062A \u0634\u062F\u0647 \u0627\u0633\u062A\u061B \u0648\u0636\u0639\u06CC\u062A \u0622\u0646 \u0631\u0627 \u0627\u0632 \u0628\u062E\u0634 \u0645\u062F\u06CC\u0631\u06CC\u062A \u0633\u0641\u0627\u0631\u0634 \u0628\u0647\u200C\u0631\u0648\u0632\u0631\u0633\u0627\u0646\u06CC \u06A9\u0646\u06CC\u062F.",
+      messageEn: "This shipment uses manual tracking; update its order status manually."
+    };
+  }
+  if (params.provider === "iran_post") {
+    const apiKey = getEnvValue("IRAN_POST_API_KEY");
+    const clientId = getEnvValue("IRAN_POST_CLIENT_ID");
+    const baseUrl = getEnvValue("IRAN_POST_API_URL") || "https://api.post.ir/v1";
+    if (!apiKey || !clientId) {
+      return {
+        ok: false,
+        status: "requires_credentials",
+        provider: "iran_post",
+        trackingCode: code,
+        carrierStatus: "requires_credentials",
+        messageFa: "\u0628\u0631\u0627\u06CC \u0627\u0633\u062A\u0639\u0644\u0627\u0645 \u062E\u0648\u062F\u06A9\u0627\u0631 \u0648\u0636\u0639\u06CC\u062A \u0627\u0632 \u067E\u0633\u062A \u0627\u06CC\u0631\u0627\u0646\u060C IRAN_POST_API_KEY \u0648 IRAN_POST_CLIENT_ID \u0628\u0627\u06CC\u062F \u062A\u0646\u0638\u06CC\u0645 \u0634\u0648\u0646\u062F.",
+        messageEn: "Set IRAN_POST_API_KEY and IRAN_POST_CLIENT_ID to sync Iran Post tracking status."
+      };
+    }
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 1e4);
+      const res = await fetch(`${baseUrl.replace(/\/$/, "")}/tracking/${encodeURIComponent(code)}`, {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          "X-API-Key": apiKey,
+          "X-Client-Id": clientId
+        },
+        signal: controller.signal
+      }).finally(() => clearTimeout(timer));
+      const data = await res.json().catch(() => null);
+      const rawStatus = String(data?.status || data?.lastEvent || "").trim();
+      if (!res.ok || !rawStatus) {
+        return {
+          ok: false,
+          status: "error",
+          provider: "iran_post",
+          trackingCode: code,
+          carrierStatus: "sync_failed",
+          messageFa: `\u0627\u0633\u062A\u0639\u0644\u0627\u0645 \u0627\u0632 \u067E\u0633\u062A \u0627\u06CC\u0631\u0627\u0646 \u0646\u0627\u0645\u0648\u0641\u0642 \u0628\u0648\u062F (${res.status}).`,
+          messageEn: `Iran Post tracking query failed (${res.status}).`
+        };
+      }
+      return {
+        ok: true,
+        status: "synced",
+        provider: "iran_post",
+        trackingCode: code,
+        carrierStatus: rawStatus,
+        mappedOrderStatus: mapExternalStatusToOrderStatus(rawStatus),
+        messageFa: `\u0622\u062E\u0631\u06CC\u0646 \u0648\u0636\u0639\u06CC\u062A \u067E\u0633\u062A: ${rawStatus}`,
+        messageEn: `Latest Iran Post status: ${rawStatus}`
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        status: "error",
+        provider: "iran_post",
+        trackingCode: code,
+        carrierStatus: "network_error",
+        messageFa: `\u062E\u0637\u0627 \u062F\u0631 \u0627\u0633\u062A\u0639\u0644\u0627\u0645 \u0648\u0636\u0639\u06CC\u062A \u067E\u0633\u062A: ${err instanceof Error ? err.message : "\u062E\u0637\u0627\u06CC \u0634\u0628\u06A9\u0647"}`,
+        messageEn: `Tracking sync failed: ${err instanceof Error ? err.message : "network error"}`
+      };
+    }
+  }
+  const tipaxKey = getEnvValue("TIPAX_API_KEY");
+  const tipaxBaseUrl = getEnvValue("TIPAX_API_URL") || "https://api.tipaxco.com/api/v2";
+  if (!tipaxKey) {
+    return {
+      ok: false,
+      status: "requires_credentials",
+      provider: "tipax",
+      trackingCode: code,
+      carrierStatus: "requires_credentials",
+      messageFa: "\u0628\u0631\u0627\u06CC \u0627\u0633\u062A\u0639\u0644\u0627\u0645 \u062E\u0648\u062F\u06A9\u0627\u0631 \u062A\u06CC\u067E\u0627\u06A9\u0633\u060C TIPAX_API_KEY \u0628\u0627\u06CC\u062F \u062A\u0646\u0638\u06CC\u0645 \u0634\u0648\u062F.",
+      messageEn: "Set TIPAX_API_KEY to sync Tipax status."
+    };
+  }
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1e4);
+    const res = await fetch(`${tipaxBaseUrl.replace(/\/$/, "")}/tracking/${encodeURIComponent(code)}`, {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${tipaxKey}`
+      },
+      signal: controller.signal
+    }).finally(() => clearTimeout(timer));
+    const data = await res.json().catch(() => null);
+    const rawStatus = String(data?.status || data?.state || "").trim();
+    if (!res.ok || !rawStatus) {
+      return {
+        ok: false,
+        status: "error",
+        provider: "tipax",
+        trackingCode: code,
+        carrierStatus: "sync_failed",
+        messageFa: `\u0627\u0633\u062A\u0639\u0644\u0627\u0645 \u0627\u0632 \u062A\u06CC\u067E\u0627\u06A9\u0633 \u0646\u0627\u0645\u0648\u0641\u0642 \u0628\u0648\u062F (${res.status}).`,
+        messageEn: `Tipax tracking query failed (${res.status}).`
+      };
+    }
+    return {
+      ok: true,
+      status: "synced",
+      provider: "tipax",
+      trackingCode: code,
+      carrierStatus: rawStatus,
+      mappedOrderStatus: mapExternalStatusToOrderStatus(rawStatus),
+      messageFa: `\u0622\u062E\u0631\u06CC\u0646 \u0648\u0636\u0639\u06CC\u062A \u062A\u06CC\u067E\u0627\u06A9\u0633: ${rawStatus}`,
+      messageEn: `Latest Tipax status: ${rawStatus}`
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: "error",
+      provider: "tipax",
+      trackingCode: code,
+      carrierStatus: "network_error",
+      messageFa: `\u062E\u0637\u0627 \u062F\u0631 \u0627\u0633\u062A\u0639\u0644\u0627\u0645 \u062A\u06CC\u067E\u0627\u06A9\u0633: ${err instanceof Error ? err.message : "\u062E\u0637\u0627\u06CC \u0634\u0628\u06A9\u0647"}`,
+      messageEn: `Tipax sync failed: ${err instanceof Error ? err.message : "network error"}`
+    };
+  }
+}
+
+// server/services/smsDispatcher.ts
+import { and as and2, asc, eq as eq4, isNull, lte, or } from "drizzle-orm";
+function fmtToman(value) {
+  return `${Math.max(0, Math.round(value || 0)).toLocaleString("fa-IR")} \u062A\u0648\u0645\u0627\u0646`;
+}
+function fmtPaymentMethodFa(method) {
+  switch ((method || "").toLowerCase()) {
+    case "wallet":
+      return "\u06A9\u06CC\u0641 \u067E\u0648\u0644";
+    case "zarinpal":
+      return "\u062F\u0631\u06AF\u0627\u0647 \u0632\u0631\u06CC\u0646\u200C\u067E\u0627\u0644";
+    default:
+      return method || "\u0622\u0646\u0644\u0627\u06CC\u0646";
+  }
+}
+function formatAdminNewOrderSms(input) {
+  const dt = input.createdAt instanceof Date ? input.createdAt : new Date(input.createdAt);
+  let dateStr = "";
+  try {
+    dateStr = new Intl.DateTimeFormat("fa-IR", {
+      timeZone: "Asia/Tehran",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit"
+    }).format(dt);
+  } catch {
+    dateStr = dt.toISOString();
+  }
+  const lines = input.items.map((item) => {
+    const unit = item.unitPriceIrr > 0 ? item.unitPriceIrr : Math.round((item.unitPriceUsd || 0) * 680);
+    return `\u2022 ${item.nameFa || item.nameEn} (${item.variantLabel || "\u0627\u0633\u062A\u0627\u0646\u062F\u0627\u0631\u062F"}) \xD7 ${item.quantity} \u2014 ${fmtToman(unit)}`;
+  });
+  return [
+    `\u{1F6CD} \u0633\u0641\u0627\u0631\u0634 \u062C\u062F\u06CC\u062F Cafe Beauty`,
+    `\u0634\u0645\u0627\u0631\u0647 \u0633\u0641\u0627\u0631\u0634: ${input.orderNumber}`,
+    `\u062A\u0627\u0631\u06CC\u062E \u0648 \u0633\u0627\u0639\u062A: ${dateStr}`,
+    `\u0646\u0627\u0645 \u0645\u0634\u062A\u0631\u06CC: ${input.customerName}`,
+    `\u062A\u0644\u0641\u0646 \u0645\u0634\u062A\u0631\u06CC: ${input.customerPhone}`,
+    `\u0627\u0633\u062A\u0627\u0646: ${input.province || "\u062B\u0628\u062A \u0646\u0634\u062F\u0647"}`,
+    `\u0634\u0647\u0631: ${input.city}`,
+    `\u0622\u062F\u0631\u0633: ${input.address}`,
+    `\u06A9\u062F \u067E\u0633\u062A\u06CC: ${input.postalCode}`,
+    `\u0627\u0642\u0644\u0627\u0645 \u0633\u0641\u0627\u0631\u0634:`,
+    ...lines,
+    `\u062C\u0645\u0639 \u0645\u062D\u0635\u0648\u0644\u0627\u062A: ${fmtToman(input.subtotalIrr)}`,
+    `\u0647\u0632\u06CC\u0646\u0647 \u0627\u0631\u0633\u0627\u0644: ${fmtToman(input.shippingFeeIrr)}`,
+    `\u062A\u062E\u0641\u06CC\u0641: ${fmtToman(input.discountIrr)}`,
+    `\u0645\u0628\u0644\u063A \u0646\u0647\u0627\u06CC\u06CC \u067E\u0631\u062F\u0627\u062E\u062A\u200C\u0634\u062F\u0647: ${fmtToman(input.totalIrr)}`,
+    `\u0631\u0648\u0634 \u067E\u0631\u062F\u0627\u062E\u062A: ${fmtPaymentMethodFa(input.paymentMethod)}`
+  ].join("\n");
+}
+function formatCustomerOrderSms(params) {
+  if (params.eventType === "order_confirmed") {
+    const refPart = params.refId ? `
+\u06A9\u062F \u067E\u06CC\u06AF\u06CC\u0631\u06CC \u067E\u0631\u062F\u0627\u062E\u062A: ${params.refId}` : "";
+    return `\u0645\u0634\u062A\u0631\u06CC \u06AF\u0631\u0627\u0645\u06CC\u060C \u0633\u0641\u0627\u0631\u0634 ${params.orderNumber} \u062F\u0631 Cafe Beauty \u0628\u0627 \u0645\u0648\u0641\u0642\u06CC\u062A \u062B\u0628\u062A \u0648 \u067E\u0631\u062F\u0627\u062E\u062A \u0634\u062F.${refPart}`;
+  }
+  if (params.eventType === "tracking_code" && params.trackingCode) {
+    return `\u06A9\u062F \u0631\u0647\u06AF\u06CC\u0631\u06CC \u0645\u0631\u0633\u0648\u0644\u0647 \u0633\u0641\u0627\u0631\u0634 ${params.orderNumber} \u062F\u0631 Cafe Beauty:
+${params.trackingCode}
+\u0628\u0627 \u062A\u0634\u06A9\u0631 \u0627\u0632 \u062E\u0631\u06CC\u062F \u0634\u0645\u0627.`;
+  }
+  const labelFa = getOrderStatusLabelFa(params.status || "");
+  const trackingPart = params.trackingCode ? `
+\u06A9\u062F \u0631\u0647\u06AF\u06CC\u0631\u06CC: ${params.trackingCode}` : "";
+  return `\u0648\u0636\u0639\u06CC\u062A \u0633\u0641\u0627\u0631\u0634 ${params.orderNumber} \u062F\u0631 Cafe Beauty \u0628\u0647 \xAB${labelFa}\xBB \u062A\u063A\u06CC\u06CC\u0631 \u06CC\u0627\u0641\u062A.${trackingPart}`;
+}
+async function sendRawKavenegarText(phone, message) {
+  const apiKey = (process.env.KAVENEGAR_API_KEY || process.env.SMS_API_KEY || "").trim();
+  if (!apiKey || apiKey === "MY_KAVENEGAR_API_KEY") {
+    throw new Error("KAVENEGAR_API_KEY \u062A\u0646\u0638\u06CC\u0645 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A.");
+  }
+  const receptor = toKavenegarReceptor(phone);
+  const sender = (process.env.KAVENEGAR_SENDER || "").trim();
+  const body = new URLSearchParams();
+  body.set("receptor", receptor);
+  body.set("message", message);
+  if (sender) body.set("sender", sender);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1e4);
+  const res = await fetch(`https://api.kavenegar.com/v1/${encodeURIComponent(apiKey)}/sms/send.json`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+      Accept: "application/json"
+    },
+    body: body.toString(),
+    signal: controller.signal
+  }).finally(() => clearTimeout(timer));
+  const payload = await res.json().catch(() => null);
+  if (!res.ok || payload?.return?.status !== 200) {
+    throw new Error(
+      `\u062E\u0637\u0627\u06CC \u06A9\u0627\u0648\u0647\u200C\u0646\u06AF\u0627\u0631 (${payload?.return?.status ?? res.status}): ${payload?.return?.message || res.statusText}`
+    );
+  }
+  return {
+    messageId: payload?.entries?.[0]?.messageid ? String(payload.entries[0].messageid) : void 0
+  };
+}
+async function attemptSendSmsLog(logId) {
+  try {
+    const [row] = await db.select().from(smsDeliveryLogs).where(eq4(smsDeliveryLogs.id, logId)).limit(1);
+    if (!row) return { status: "missing" };
+    if (row.status === "sent" || row.status === "skipped") return { status: row.status };
+    const nextAttempt = row.attempts + 1;
+    if (!isKavenegarConfigured()) {
+      await db.update(smsDeliveryLogs).set({
+        status: "skipped",
+        attempts: nextAttempt,
+        lastError: "KAVENEGAR_API_KEY \u062F\u0631 \u0645\u062D\u06CC\u0637 \u0633\u0631\u0648\u0631 \u062A\u0646\u0638\u06CC\u0645 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A (\u0630\u062E\u06CC\u0631\u0647 \u062F\u0631 \u0635\u0641 \u0622\u0645\u0627\u062F\u0647 \u0627\u0631\u0633\u0627\u0644 \u0648\u0627\u0642\u0639\u06CC).",
+        nextRetryAt: null
+      }).where(eq4(smsDeliveryLogs.id, logId));
+      return { status: "skipped", error: "KAVENEGAR_API_KEY not configured" };
+    }
+    try {
+      const sent = await sendRawKavenegarText(row.recipientPhone, row.messageBody);
+      await db.update(smsDeliveryLogs).set({
+        status: "sent",
+        attempts: nextAttempt,
+        providerMessageId: sent.messageId || null,
+        lastError: null,
+        sentAt: /* @__PURE__ */ new Date(),
+        nextRetryAt: null
+      }).where(eq4(smsDeliveryLogs.id, logId));
+      return { status: "sent" };
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : "SMS send failed";
+      const exhausted = nextAttempt >= row.maxAttempts;
+      const backoffMs = nextAttempt === 1 ? 2 * 6e4 : nextAttempt === 2 ? 10 * 6e4 : 30 * 6e4;
+      await db.update(smsDeliveryLogs).set({
+        status: "failed",
+        attempts: nextAttempt,
+        lastError: errMsg.slice(0, 500),
+        nextRetryAt: exhausted ? null : new Date(Date.now() + backoffMs)
+      }).where(eq4(smsDeliveryLogs.id, logId));
+      return { status: "failed", error: errMsg };
+    }
+  } catch (err) {
+    console.error("SMS dispatcher unexpected error:", err);
+    return { status: "failed", error: err instanceof Error ? err.message : "unexpected" };
+  }
+}
+async function enqueueAdminNewOrderSms(input) {
+  try {
+    const cleanPhone = (input.adminPhone || "").trim();
+    if (!input.enabled || !cleanPhone) return;
+    const dedupeKey = `admin:order_confirmed:${input.orderId}`;
+    const messageBody = formatAdminNewOrderSms(input);
+    const inserted = await db.insert(smsDeliveryLogs).values({
+      dedupeKey,
+      orderId: input.orderId,
+      recipientRole: "admin",
+      recipientPhone: cleanPhone,
+      eventType: "order_confirmed",
+      messageBody,
+      status: "pending",
+      attempts: 0,
+      maxAttempts: 3
+    }).onConflictDoNothing({ target: smsDeliveryLogs.dedupeKey }).returning({ id: smsDeliveryLogs.id });
+    if (inserted[0]?.id) {
+      void attemptSendSmsLog(inserted[0].id);
+    }
+  } catch (err) {
+    console.error("Failed to enqueue admin new order SMS:", err);
+  }
+}
+async function enqueueCustomerOrderSms(params) {
+  try {
+    const cleanPhone = (params.phone || "").trim();
+    if (!cleanPhone) return;
+    const suffix = params.dedupeSuffix || params.status || params.trackingCode || "once";
+    const dedupeKey = `customer:${params.eventType}:${params.orderId}:${suffix}`;
+    const messageBody = formatCustomerOrderSms({
+      orderNumber: params.orderNumber,
+      eventType: params.eventType,
+      status: params.status,
+      trackingCode: params.trackingCode,
+      refId: params.refId
+    });
+    const inserted = await db.insert(smsDeliveryLogs).values({
+      dedupeKey,
+      orderId: params.orderId,
+      recipientRole: "customer",
+      recipientPhone: cleanPhone,
+      eventType: params.eventType,
+      messageBody,
+      status: "pending",
+      attempts: 0,
+      maxAttempts: 3
+    }).onConflictDoNothing({ target: smsDeliveryLogs.dedupeKey }).returning({ id: smsDeliveryLogs.id });
+    if (inserted[0]?.id) {
+      void attemptSendSmsLog(inserted[0].id);
+    }
+  } catch (err) {
+    console.error("Failed to enqueue customer order SMS:", err);
+  }
+}
+async function retryDueSmsLogs(limit = 20) {
+  try {
+    if (!isKavenegarConfigured()) return 0;
+    const now = /* @__PURE__ */ new Date();
+    const dueRows = await db.select({ id: smsDeliveryLogs.id, attempts: smsDeliveryLogs.attempts, maxAttempts: smsDeliveryLogs.maxAttempts }).from(smsDeliveryLogs).where(
+      and2(
+        or(eq4(smsDeliveryLogs.status, "pending"), eq4(smsDeliveryLogs.status, "failed")),
+        or(isNull(smsDeliveryLogs.nextRetryAt), lte(smsDeliveryLogs.nextRetryAt, now))
+      )
+    ).orderBy(asc(smsDeliveryLogs.createdAt)).limit(limit);
+    let processed = 0;
+    for (const row of dueRows) {
+      if (row.attempts >= row.maxAttempts) continue;
+      await attemptSendSmsLog(row.id);
+      processed += 1;
+    }
+    return processed;
+  } catch (err) {
+    console.error("SMS retry sweep failed:", err);
+    return 0;
   }
 }
 
@@ -2958,6 +3860,477 @@ function evaluateProductSafetyFit(profile, activeRoutineProducts, product) {
     reasonsFa.push("\u0627\u0632 \u0646\u0638\u0631 \u0627\u06CC\u0645\u0646\u06CC \u0628\u0627 \u067E\u0631\u0648\u0641\u0627\u06CC\u0644 \u0648 \u0631\u0648\u062A\u06CC\u0646 \u0641\u0639\u0644\u06CC \u0634\u0645\u0627 \u06A9\u0627\u0645\u0644\u0627\u064B \u0633\u0627\u0632\u06AF\u0627\u0631 \u0627\u0633\u062A.");
   }
   return { status, reasonsEn, reasonsFa };
+}
+
+// server/services/commerceEngine.ts
+function getPeriodBounds(period, nowInput) {
+  const now = nowInput ? new Date(nowInput) : /* @__PURE__ */ new Date();
+  const currentEnd = now;
+  let durationMs = 24 * 60 * 60 * 1e3;
+  if (period === "weekly") durationMs = 7 * 24 * 60 * 60 * 1e3;
+  else if (period === "monthly") durationMs = 30 * 24 * 60 * 60 * 1e3;
+  else if (period === "yearly") durationMs = 365 * 24 * 60 * 60 * 1e3;
+  const currentStart = new Date(currentEnd.getTime() - durationMs);
+  const prevEnd = new Date(currentStart.getTime());
+  const prevStart = new Date(prevEnd.getTime() - durationMs);
+  return { currentStart, currentEnd, prevStart, prevEnd };
+}
+function isCountedAsSale(order) {
+  return order.paymentStatus === "paid" && order.status !== "cancelled" && order.status !== "returned";
+}
+function computeProfitReport(params) {
+  const { currentStart, currentEnd } = getPeriodBounds(params.period, params.now);
+  const inRange = (d) => {
+    const t = (d instanceof Date ? d : new Date(d)).getTime();
+    return t >= currentStart.getTime() && t <= currentEnd.getTime();
+  };
+  const rangeOrders = params.orders.filter((o) => inRange(o.createdAt));
+  const paidOrders = rangeOrders.filter(isCountedAsSale);
+  const paidOrderIds = new Set(paidOrders.map((o) => o.id));
+  const cancelledOrderCount = rangeOrders.filter((o) => o.status === "cancelled").length;
+  const returnedOrderCount = rangeOrders.filter((o) => o.status === "returned").length;
+  const paidSnapshots = params.snapshots.filter((s) => paidOrderIds.has(s.orderId));
+  let totalUnitsSold = 0;
+  let grossProductRevenueIrr = 0;
+  let totalProductCostIrr = 0;
+  const categoryMap = /* @__PURE__ */ new Map();
+  const productMap = /* @__PURE__ */ new Map();
+  for (const snap of paidSnapshots) {
+    const qty = Math.max(0, snap.quantity || 0);
+    const rev = snap.lineRevenueIrr || 0;
+    const cost = snap.lineCostIrr || 0;
+    const gp = rev - cost;
+    totalUnitsSold += qty;
+    grossProductRevenueIrr += rev;
+    totalProductCostIrr += cost;
+    const catKey = snap.category || "general";
+    const cat = categoryMap.get(catKey) || {
+      category: catKey,
+      unitsSold: 0,
+      revenueIrr: 0,
+      costIrr: 0,
+      grossProfitIrr: 0
+    };
+    cat.unitsSold += qty;
+    cat.revenueIrr += rev;
+    cat.costIrr += cost;
+    cat.grossProfitIrr += gp;
+    categoryMap.set(catKey, cat);
+    const pKey = snap.productId != null ? `id:${snap.productId}` : `name:${snap.productNameFa}`;
+    const pEntry = productMap.get(pKey) || {
+      productId: snap.productId,
+      productNameFa: snap.productNameFa,
+      productNameEn: snap.productNameEn,
+      category: catKey,
+      unitsSold: 0,
+      revenueIrr: 0,
+      costIrr: 0,
+      grossProfitIrr: 0
+    };
+    pEntry.unitsSold += qty;
+    pEntry.revenueIrr += rev;
+    pEntry.costIrr += cost;
+    pEntry.grossProfitIrr += gp;
+    productMap.set(pKey, pEntry);
+  }
+  const snapshotOrderIds = new Set(paidSnapshots.map((s) => s.orderId));
+  for (const order of paidOrders) {
+    if (!snapshotOrderIds.has(order.id)) {
+      grossProductRevenueIrr += Math.max(0, order.subtotalIrr - order.discountIrr);
+    }
+  }
+  const totalDiscountsIrr = paidOrders.reduce((sum, o) => sum + Math.max(0, o.discountIrr || 0), 0);
+  const shippingCollectedIrr = paidOrders.reduce((sum, o) => sum + Math.max(0, o.shippingFeeIrr || 0), 0);
+  const actualShippingCostIrr = paidOrders.reduce((sum, o) => sum + Math.max(0, o.actualShippingCostIrr || 0), 0);
+  const packagingCostIrr = paidOrders.reduce((sum, o) => sum + Math.max(0, o.packagingCostIrr || 0), 0);
+  const grossProfitIrr = grossProductRevenueIrr - totalProductCostIrr;
+  const netProfitIrr = grossProfitIrr + shippingCollectedIrr - actualShippingCostIrr - packagingCostIrr;
+  const profitMarginPercent = grossProductRevenueIrr > 0 ? Math.round(netProfitIrr / grossProductRevenueIrr * 1e3) / 10 : 0;
+  return {
+    period: params.period,
+    rangeStart: currentStart.toISOString(),
+    rangeEnd: currentEnd.toISOString(),
+    paidOrderCount: paidOrders.length,
+    cancelledOrderCount,
+    returnedOrderCount,
+    totalUnitsSold,
+    grossProductRevenueIrr,
+    totalDiscountsIrr,
+    shippingCollectedIrr,
+    actualShippingCostIrr,
+    packagingCostIrr,
+    totalProductCostIrr,
+    grossProfitIrr,
+    netProfitIrr,
+    profitMarginPercent,
+    byCategory: [...categoryMap.values()].sort((a, b) => b.grossProfitIrr - a.grossProfitIrr),
+    byProduct: [...productMap.values()].sort((a, b) => b.grossProfitIrr - a.grossProfitIrr)
+  };
+}
+function computeProductSalesAnalytics(params) {
+  const { currentStart, currentEnd, prevStart, prevEnd } = getPeriodBounds(params.period, params.now);
+  const validOrderIds = new Set(params.orders.filter(isCountedAsSale).map((o) => o.id));
+  const orderTime = new Map(
+    params.orders.map((o) => [o.id, (o.createdAt instanceof Date ? o.createdAt : new Date(o.createdAt)).getTime()])
+  );
+  const stats = /* @__PURE__ */ new Map();
+  for (const s of params.snapshots) {
+    if (s.productId == null || !validOrderIds.has(s.orderId)) continue;
+    const t = orderTime.get(s.orderId) ?? 0;
+    const entry = stats.get(s.productId) || { units: 0, prevUnits: 0, revenue: 0, profit: 0 };
+    if (t >= currentStart.getTime() && t <= currentEnd.getTime()) {
+      entry.units += Math.max(0, s.quantity || 0);
+      entry.revenue += s.lineRevenueIrr || 0;
+      entry.profit += (s.lineRevenueIrr || 0) - (s.lineCostIrr || 0);
+    } else if (t >= prevStart.getTime() && t < prevEnd.getTime()) {
+      entry.prevUnits += Math.max(0, s.quantity || 0);
+    }
+    stats.set(s.productId, entry);
+  }
+  const allItems = params.catalog.filter((p) => p.status === "active").map((p) => {
+    const st = stats.get(p.id) || { units: 0, prevUnits: 0, revenue: 0, profit: 0 };
+    const growthPercent = st.prevUnits > 0 ? Math.round((st.units - st.prevUnits) / st.prevUnits * 100) : st.units > 0 ? 100 : null;
+    return {
+      productId: p.id,
+      nameFa: p.nameFa,
+      nameEn: p.nameEn,
+      category: p.category,
+      stock: p.stock,
+      unitsSold: st.units,
+      prevUnitsSold: st.prevUnits,
+      growthPercent,
+      revenueIrr: st.revenue,
+      profitIrr: st.profit
+    };
+  });
+  const sold = allItems.filter((i) => i.unitsSold > 0).sort((a, b) => b.unitsSold - a.unitsSold || b.revenueIrr - a.revenueIrr);
+  const zeroSales = allItems.filter((i) => i.unitsSold === 0).sort((a, b) => b.stock - a.stock);
+  const slowMovers = [...sold].sort((a, b) => a.unitsSold - b.unitsSold || a.revenueIrr - b.revenueIrr).slice(0, 10);
+  const catTop = /* @__PURE__ */ new Map();
+  for (const item of sold) {
+    if (!catTop.has(item.category)) {
+      catTop.set(item.category, item);
+    }
+  }
+  return {
+    period: params.period,
+    rangeStart: currentStart.toISOString(),
+    rangeEnd: currentEnd.toISOString(),
+    bestSellers: sold.slice(0, 10),
+    slowMovers,
+    zeroSales,
+    popularByCategory: [...catTop.entries()].map(([category, topProduct]) => ({ category, topProduct }))
+  };
+}
+function calculateSmartRefill(params) {
+  const volumeMl = Math.max(1, Number(params.volumeMl) || 50);
+  const usesPerDay = Math.max(1, Number(params.usesPerDay) || 1);
+  const doseMlPerUse = Math.max(0.05, Number(params.doseMlPerUse) || 1);
+  const notifyBeforeDays = Math.max(1, Math.min(60, Math.round(Number(params.notifyBeforeDays) || 7)));
+  const dailyUsageMl = Math.round(usesPerDay * doseMlPerUse * 100) / 100;
+  const totalEstimatedDays = Math.max(1, Math.round(volumeMl / dailyUsageMl));
+  const start = new Date(params.firstUsedDate);
+  const now = params.now ? new Date(params.now) : /* @__PURE__ */ new Date();
+  const validStart = Number.isNaN(start.getTime()) ? now : start;
+  const daysElapsed = Math.max(0, Math.floor((now.getTime() - validStart.getTime()) / (24 * 60 * 60 * 1e3)));
+  const estimatedRemainingDays = Math.max(0, totalEstimatedDays - daysElapsed);
+  const depletionDate = new Date(validStart.getTime() + totalEstimatedDays * 24 * 60 * 60 * 1e3);
+  const progressPercent = Math.min(100, Math.max(0, Math.round(daysElapsed / totalEstimatedDays * 100)));
+  return {
+    volumeMl,
+    dailyUsageMl,
+    totalEstimatedDays,
+    daysElapsed,
+    estimatedRemainingDays,
+    estimatedDepletionDate: depletionDate.toISOString().slice(0, 10),
+    shouldNotify: estimatedRemainingDays <= notifyBeforeDays,
+    progressPercent,
+    disclaimerFa: "\u0627\u06CC\u0646 \u0645\u062D\u0627\u0633\u0628\u0647 \u0628\u0631 \u0627\u0633\u0627\u0633 \u0645\u06CC\u0632\u0627\u0646 \u0645\u0635\u0631\u0641 \u0627\u0639\u0644\u0627\u0645\u200C\u0634\u062F\u0647 \u0634\u0645\u0627 \u06A9\u0627\u0645\u0644\u0627\u064B \u062A\u0642\u0631\u06CC\u0628\u06CC \u0627\u0633\u062A \u0648 \u0647\u0631 \u0632\u0645\u0627\u0646 \u0645\u06CC\u200C\u062A\u0648\u0627\u0646\u06CC\u062F \u0622\u0646 \u0631\u0627 \u0648\u06CC\u0631\u0627\u06CC\u0634 \u06A9\u0646\u06CC\u062F.",
+    disclaimerEn: "This depletion forecast is an approximate estimate based on your reported usage and can be edited anytime."
+  };
+}
+var AM_STEP_ORDER = {
+  cleansers: 1,
+  toners: 2,
+  serums: 3,
+  treatments: 4,
+  moisturizers: 5,
+  sunscreens: 6
+};
+var PM_STEP_ORDER = {
+  cleansers: 1,
+  toners: 2,
+  exfoliants: 3,
+  serums: 4,
+  treatments: 5,
+  masks: 6,
+  moisturizers: 7
+};
+function optimizeRoutineDeterministically(input, catalog) {
+  const byId = new Map(catalog.map((p) => [p.id, p]));
+  const uniqueIds = [.../* @__PURE__ */ new Set([...input.currentProductIds, ...input.ownedProductIds])];
+  const currentProducts = uniqueIds.map((id) => byId.get(id)).filter((p) => Boolean(p));
+  const changes = [];
+  const incompatiblePairs = [];
+  let severeWarningFa = null;
+  let severeWarningEn = null;
+  if (input.severeReaction || input.irritation && input.redness && input.sensitivity) {
+    severeWarningFa = "\u0647\u0634\u062F\u0627\u0631 \u0627\u06CC\u0645\u0646\u06CC: \u062F\u0631 \u0635\u0648\u0631\u062A \u0628\u0631\u0648\u0632 \u0648\u0627\u06A9\u0646\u0634 \u0634\u062F\u06CC\u062F (\u0633\u0648\u0632\u0634 \u0634\u062F\u06CC\u062F\u060C \u062A\u0648\u0631\u0645\u060C \u06A9\u0647\u06CC\u0631 \u06CC\u0627 \u062A\u0627\u0648\u0644)\u060C \u0645\u0635\u0631\u0641 \u0645\u062D\u0635\u0648\u0644 \u0645\u0634\u06A9\u0648\u06A9 \u0631\u0627 \u0641\u0648\u0631\u0627\u064B \u0645\u062A\u0648\u0642\u0641 \u06A9\u0631\u062F\u0647 \u0648 \u0628\u0631\u0627\u06CC \u0628\u0631\u0631\u0633\u06CC \u062A\u062E\u0635\u0635\u06CC \u0628\u0647 \u067E\u0632\u0634\u06A9 \u06CC\u0627 \u0645\u062A\u062E\u0635\u0635 \u067E\u0648\u0633\u062A \u0645\u0631\u0627\u062C\u0639\u0647 \u06A9\u0646\u06CC\u062F.";
+    severeWarningEn = "Safety notice: If experiencing a severe reaction (intense burning, swelling, hives, or blistering), stop the suspected product immediately and consult a dermatologist or physician.";
+  }
+  const retinoids = currentProducts.filter((p) => p.contraindicatedFlags.includes("retinoid_conflict"));
+  const acids = currentProducts.filter((p) => p.contraindicatedFlags.includes("acid_conflict"));
+  for (const r of retinoids) {
+    for (const a of acids) {
+      if (r.id === a.id) continue;
+      incompatiblePairs.push({
+        aNameFa: r.nameFa,
+        bNameFa: a.nameFa,
+        warningFa: `\xAB${r.nameFa}\xBB \u0648 \xAB${a.nameFa}\xBB \u0646\u0628\u0627\u06CC\u062F \u062F\u0631 \u06CC\u06A9 \u0634\u0628 \u0647\u0645\u200C\u0632\u0645\u0627\u0646 \u0627\u0633\u062A\u0641\u0627\u062F\u0647 \u0634\u0648\u0646\u062F\u061B \u0622\u0646\u200C\u0647\u0627 \u0631\u0627 \u062F\u0631 \u0634\u0628\u200C\u0647\u0627\u06CC \u0645\u062A\u0646\u0627\u0648\u0628 \u0642\u0631\u0627\u0631 \u062F\u0647\u06CC\u062F.`,
+        warningEn: `Avoid layering "${r.nameEn}" and "${a.nameEn}" on the same night; alternate evenings.`
+      });
+      changes.push({
+        type: "conflict_warning",
+        productId: r.id,
+        productNameFa: r.nameFa,
+        productNameEn: r.nameEn,
+        messageFa: `\u062A\u0641\u06A9\u06CC\u06A9 \u0634\u0628\u0627\u0646\u0647 \u0628\u06CC\u0646 ${r.nameFa} \u0648 ${a.nameFa}`,
+        messageEn: `Separate ${r.nameEn} and ${a.nameEn} onto alternating nights`,
+        rationaleFa: "\u0627\u0633\u062A\u0641\u0627\u062F\u0647 \u0647\u0645\u200C\u0632\u0645\u0627\u0646 \u0631\u062A\u06CC\u0646\u0648\u0626\u06CC\u062F \u0648 \u0627\u0633\u06CC\u062F \u0644\u0627\u06CC\u0647\u200C\u0628\u0631\u062F\u0627\u0631 \u0631\u06CC\u0633\u06A9 \u062A\u062D\u0631\u06CC\u06A9 \u0633\u062F \u062F\u0641\u0627\u0639\u06CC \u0648 \u062E\u0634\u06A9\u06CC \u0631\u0627 \u0627\u0641\u0632\u0627\u06CC\u0634 \u0645\u06CC\u200C\u062F\u0647\u062F.",
+        rationaleEn: "Layering retinoids and exfoliating acids increases irritation and barrier stress."
+      });
+    }
+  }
+  for (const p of currentProducts) {
+    const fit = evaluateProductSafetyFit(input.profile, currentProducts.filter((x) => x.id !== p.id), p);
+    if (fit.status === "avoid") {
+      changes.push({
+        type: "pause",
+        productId: p.id,
+        productNameFa: p.nameFa,
+        productNameEn: p.nameEn,
+        messageFa: `\u062A\u0648\u0642\u0641 \u0645\u0648\u0642\u062A \xAB${p.nameFa}\xBB`,
+        messageEn: `Pause "${p.nameEn}"`,
+        rationaleFa: fit.reasonsFa.join(" "),
+        rationaleEn: fit.reasonsEn.join(" ")
+      });
+    }
+  }
+  if (input.irritation || input.redness || input.sensitivity || input.dryness) {
+    for (const p of [...retinoids, ...acids]) {
+      changes.push({
+        type: "reduce_frequency",
+        productId: p.id,
+        productNameFa: p.nameFa,
+        productNameEn: p.nameEn,
+        messageFa: `\u06A9\u0627\u0647\u0634 \u062F\u0641\u0639\u0627\u062A \u0645\u0635\u0631\u0641 \xAB${p.nameFa}\xBB \u0628\u0647 \u06F1 \u062A\u0627 \u06F2 \u0634\u0628 \u062F\u0631 \u0647\u0641\u062A\u0647`,
+        messageEn: `Reduce "${p.nameEn}" frequency to 1-2 nights per week`,
+        rationaleFa: "\u06AF\u0632\u0627\u0631\u0634 \u0642\u0631\u0645\u0632\u06CC\u060C \u062E\u0634\u06A9\u06CC \u06CC\u0627 \u062D\u0633\u0627\u0633\u06CC\u062A \u0646\u0634\u0627\u0646 \u0645\u06CC\u200C\u062F\u0647\u062F \u067E\u0648\u0633\u062A \u0646\u06CC\u0627\u0632 \u0628\u0647 \u0641\u0631\u0635\u062A \u0628\u06CC\u0634\u062A\u0631 \u0628\u0631\u0627\u06CC \u062A\u0631\u0645\u06CC\u0645 \u0633\u062F \u062F\u0641\u0627\u0639\u06CC \u062F\u0627\u0631\u062F.",
+        rationaleEn: "Reported redness, dryness, or sensitivity indicates your skin barrier needs more recovery time."
+      });
+    }
+  }
+  for (const p of currentProducts) {
+    if (p.category === "sunscreens") {
+      changes.push({
+        type: "move_period",
+        productId: p.id,
+        productNameFa: p.nameFa,
+        productNameEn: p.nameEn,
+        messageFa: `\xAB${p.nameFa}\xBB \u0631\u0627 \u0622\u062E\u0631\u06CC\u0646 \u0645\u0631\u062D\u0644\u0647 \u0631\u0648\u062A\u06CC\u0646 \u0635\u0628\u062D \u0642\u0631\u0627\u0631 \u062F\u0647\u06CC\u062F`,
+        messageEn: `Keep "${p.nameEn}" as the final AM step`,
+        rationaleFa: "\u0636\u062F\u0622\u0641\u062A\u0627\u0628 \u0628\u0627\u06CC\u062F \u0631\u0648\u06CC \u0645\u0631\u0637\u0648\u0628\u200C\u06A9\u0646\u0646\u062F\u0647 \u0648 \u0628\u0647\u200C\u0639\u0646\u0648\u0627\u0646 \u0622\u062E\u0631\u06CC\u0646 \u0644\u0627\u06CC\u0647 \u0645\u062D\u0627\u0641\u0638\u062A\u06CC \u0635\u0628\u062D \u0627\u0633\u062A\u0641\u0627\u062F\u0647 \u0634\u0648\u062F.",
+        rationaleEn: "Sunscreen must be layered last in the morning routine for even UV protection."
+      });
+    }
+    if (p.category === "exfoliants" || p.contraindicatedFlags.includes("retinoid_conflict")) {
+      changes.push({
+        type: "move_period",
+        productId: p.id,
+        productNameFa: p.nameFa,
+        productNameEn: p.nameEn,
+        messageFa: `\xAB${p.nameFa}\xBB \u0641\u0642\u0637 \u062F\u0631 \u0631\u0648\u062A\u06CC\u0646 \u0634\u0628 \u0645\u0635\u0631\u0641 \u0634\u0648\u062F`,
+        messageEn: `Reserve "${p.nameEn}" for PM only`,
+        rationaleFa: "\u0627\u06CC\u0646 \u062A\u0631\u06A9\u06CC\u0628 \u0645\u06CC\u200C\u062A\u0648\u0627\u0646\u062F \u062D\u0633\u0627\u0633\u06CC\u062A \u067E\u0648\u0633\u062A \u0628\u0647 \u0646\u0648\u0631 \u0622\u0641\u062A\u0627\u0628 \u0631\u0627 \u0627\u0641\u0632\u0627\u06CC\u0634 \u062F\u0647\u062F \u0648 \u062F\u0631 \u0634\u0628 \u0627\u062B\u0631\u0628\u062E\u0634\u06CC \u0627\u06CC\u0645\u0646\u200C\u062A\u0631\u06CC \u062F\u0627\u0631\u062F.",
+        rationaleEn: "These actives can heighten UV sensitivity and are best tolerated overnight."
+      });
+    }
+  }
+  const amOrder = currentProducts.filter((p) => Object.prototype.hasOwnProperty.call(AM_STEP_ORDER, p.category) && !p.contraindicatedFlags.includes("retinoid_conflict")).sort((a, b) => (AM_STEP_ORDER[a.category] ?? 99) - (AM_STEP_ORDER[b.category] ?? 99)).map((p) => ({ productId: p.id, nameFa: p.nameFa, nameEn: p.nameEn, category: p.category }));
+  const pmOrder = currentProducts.filter((p) => Object.prototype.hasOwnProperty.call(PM_STEP_ORDER, p.category) && p.category !== "sunscreens").sort((a, b) => (PM_STEP_ORDER[a.category] ?? 99) - (PM_STEP_ORDER[b.category] ?? 99)).map((p) => ({ productId: p.id, nameFa: p.nameFa, nameEn: p.nameEn, category: p.category }));
+  const existingCategories = new Set(currentProducts.map((p) => p.category));
+  const currentIdSet = new Set(uniqueIds);
+  const inStockSafe = catalog.filter((p) => {
+    if (p.status !== "active" || !p.isAvailable || p.stock <= 0) return false;
+    if (currentIdSet.has(p.id)) return false;
+    const fit = evaluateProductSafetyFit(input.profile, currentProducts, p);
+    return fit.status !== "avoid";
+  });
+  const alternatives = [];
+  const pushAlt = (categories, reasonFa, reasonEn) => {
+    const match = inStockSafe.find(
+      (p) => categories.includes(p.category) && !alternatives.some((x) => x.productId === p.id) && (!input.dryness && !input.sensitivity ? true : !p.contraindicatedFlags.includes("high_sensitivity"))
+    );
+    if (match) {
+      alternatives.push({
+        productId: match.id,
+        nameFa: match.nameFa,
+        nameEn: match.nameEn,
+        category: match.category,
+        priceIrr: match.priceIrr,
+        stock: match.stock,
+        reasonFa,
+        reasonEn
+      });
+    }
+  };
+  if (!existingCategories.has("sunscreens")) {
+    pushAlt(["sunscreens"], "\u0628\u0631\u0627\u06CC \u0645\u062D\u0627\u0641\u0638\u062A \u0631\u0648\u0632\u0627\u0646\u0647 \u0648 \u062C\u0644\u0648\u06AF\u06CC\u0631\u06CC \u0627\u0632 \u0644\u06A9 \u0648 \u062A\u062D\u0631\u06CC\u06A9\u060C \u0636\u062F\u0622\u0641\u062A\u0627\u0628 \u062F\u0631 \u0631\u0648\u062A\u06CC\u0646 \u0645\u0648\u062C\u0648\u062F \u0646\u06CC\u0633\u062A.", "No sunscreen detected for daily UV defense.");
+  }
+  if ((input.dryness || input.redness || input.irritation) && !existingCategories.has("moisturizers")) {
+    pushAlt(["moisturizers"], "\u0628\u0631\u0627\u06CC \u062A\u0631\u0645\u06CC\u0645 \u0633\u062F \u062F\u0641\u0627\u0639\u06CC \u0648 \u06A9\u0627\u0647\u0634 \u062E\u0634\u06A9\u06CC \u06CC\u0627 \u0642\u0631\u0645\u0632\u06CC\u060C \u0645\u0631\u0637\u0648\u0628\u200C\u06A9\u0646\u0646\u062F\u0647 \u0645\u0644\u0627\u06CC\u0645 \u067E\u06CC\u0634\u0646\u0647\u0627\u062F \u0645\u06CC\u200C\u0634\u0648\u062F.", "A gentle barrier moisturizer is recommended to calm dryness/redness.");
+  } else if (input.dryness || input.irritation) {
+    pushAlt(["serums", "moisturizers"], "\u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646 \u0622\u0628\u0631\u0633\u0627\u0646 \u0648 \u062A\u0631\u0645\u06CC\u0645\u200C\u06A9\u0646\u0646\u062F\u0647 \u0645\u0648\u062C\u0648\u062F \u062F\u0631 \u0627\u0646\u0628\u0627\u0631 \u0628\u0631\u0627\u06CC \u06A9\u0627\u0647\u0634 \u0627\u0644\u062A\u0647\u0627\u0628.", "In-stock soothing alternative to reinforce your barrier.");
+  }
+  if (input.oiliness && !existingCategories.has("cleansers")) {
+    pushAlt(["cleansers"], "\u0634\u0648\u06CC\u0646\u062F\u0647 \u0645\u0644\u0627\u06CC\u0645 \u06A9\u0646\u062A\u0631\u0644 \u0686\u0631\u0628\u06CC \u0628\u0631\u0627\u06CC \u0645\u062A\u0639\u0627\u062F\u0644\u200C\u0633\u0627\u0632\u06CC \u067E\u0648\u0633\u062A \u062F\u0631 \u0631\u0648\u062A\u06CC\u0646 \u0646\u06CC\u0633\u062A.", "A gentle balancing cleanser is missing.");
+  }
+  if (input.satisfaction <= 2 && input.weeksOnRoutine >= 4 && alternatives.length < 3) {
+    pushAlt(["serums", "treatments"], "\u067E\u0633 \u0627\u0632 \u0686\u0646\u062F \u0647\u0641\u062A\u0647 \u0639\u062F\u0645 \u0631\u0636\u0627\u06CC\u062A\u060C \u0645\u06CC\u200C\u062A\u0648\u0627\u0646\u06CC\u062F \u06CC\u06A9 \u06AF\u0632\u06CC\u0646\u0647 \u0647\u062F\u0641\u0645\u0646\u062F \u0645\u0648\u062C\u0648\u062F \u062F\u0631 \u0627\u0646\u0628\u0627\u0631 \u0631\u0627 \u0628\u0627 \u0645\u0634\u0648\u0631\u062A \u0628\u0631\u0631\u0633\u06CC \u06A9\u0646\u06CC\u062F.", "Consider reviewing a targeted in-stock option after 4+ weeks without satisfaction.");
+  }
+  if (changes.length === 0) {
+    changes.push({
+      type: "reorder",
+      messageFa: "\u0633\u0627\u062E\u062A\u0627\u0631 \u0631\u0648\u062A\u06CC\u0646 \u0634\u0645\u0627 \u0627\u0632 \u0646\u0638\u0631 \u0627\u06CC\u0645\u0646\u06CC \u0648 \u062A\u0631\u062A\u06CC\u0628 \u0644\u0627\u06CC\u0647\u200C\u06AF\u0630\u0627\u0631\u06CC \u0645\u062A\u0639\u0627\u062F\u0644 \u0627\u0633\u062A.",
+      messageEn: "Your routine structure looks balanced and safe.",
+      rationaleFa: "\u062A\u062F\u0627\u062E\u0644 \u062E\u0637\u0631\u0646\u0627\u06A9 \u06CC\u0627 \u0639\u0644\u0627\u0645\u062A \u062A\u062D\u0631\u06CC\u06A9 \u062C\u062F\u06CC \u062F\u0631 \u0648\u0631\u0648\u062F\u06CC\u200C\u0647\u0627 \u0634\u0646\u0627\u0633\u0627\u06CC\u06CC \u0646\u0634\u062F\u061B \u0627\u0633\u062A\u0645\u0631\u0627\u0631 \u0645\u0644\u0627\u06CC\u0645 \u067E\u06CC\u0634\u0646\u0647\u0627\u062F \u0645\u06CC\u200C\u0634\u0648\u062F.",
+      rationaleEn: "No harsh conflicts or severe irritation signals were detected."
+    });
+  }
+  return {
+    severeWarningFa,
+    severeWarningEn,
+    overallStatusFa: severeWarningFa ? "\u0646\u06CC\u0627\u0632\u0645\u0646\u062F \u0627\u062D\u062A\u06CC\u0627\u0637 \u0641\u0648\u0631\u06CC \u0648 \u0628\u0627\u0632\u0628\u06CC\u0646\u06CC \u062A\u062E\u0635\u0635\u06CC" : input.irritation || incompatiblePairs.length > 0 ? "\u0646\u06CC\u0627\u0632\u0645\u0646\u062F \u062A\u0639\u062F\u06CC\u0644 \u0648 \u0633\u0627\u062F\u0647\u200C\u0633\u0627\u0632\u06CC \u0631\u0648\u062A\u06CC\u0646" : "\u0645\u0646\u0627\u0633\u0628 \u0628\u0627 \u0627\u0645\u06A9\u0627\u0646 \u0628\u0647\u06CC\u0646\u0647\u200C\u0633\u0627\u0632\u06CC \u062C\u0632\u0626\u06CC",
+    overallStatusEn: severeWarningEn ? "Requires immediate caution and professional review" : input.irritation || incompatiblePairs.length > 0 ? "Adjustment and simplification recommended" : "Balanced with minor optimization tips",
+    incompatiblePairs,
+    amOrder,
+    pmOrder,
+    changes,
+    alternatives,
+    disclaimerFa: "\u0627\u06CC\u0646 \u067E\u06CC\u0634\u0646\u0647\u0627\u062F\u0647\u0627 \u0622\u0645\u0648\u0632\u0634\u06CC \u0648 \u0627\u0644\u06AF\u0648\u0631\u06CC\u062A\u0645\u06CC \u0647\u0633\u062A\u0646\u062F \u0648 \u062A\u0634\u062E\u06CC\u0635 \u06CC\u0627 \u0646\u0633\u062E\u0647 \u067E\u0632\u0634\u06A9\u06CC \u0645\u062D\u0633\u0648\u0628 \u0646\u0645\u06CC\u200C\u0634\u0648\u0646\u062F.",
+    disclaimerEn: "These suggestions are educational guidance, not medical diagnosis or prescription."
+  };
+}
+function findSmartProducts(input, catalog) {
+  const allergies = (input.allergies || []).map((a) => a.toLowerCase().trim()).filter(Boolean);
+  const avoided = (input.avoidedIngredients || []).map((a) => a.toLowerCase().trim()).filter(Boolean);
+  const desired = (input.desiredIngredients || []).map((a) => a.toLowerCase().trim()).filter(Boolean);
+  const concerns = new Set([...input.concerns || [], ...input.goals || []].map((c) => c.toLowerCase().trim()).filter(Boolean));
+  const preferredCats = new Set((input.preferredCategories || []).map((c) => c.toLowerCase().trim()).filter(Boolean));
+  const budgetMax = input.budgetMaxIrr && input.budgetMaxIrr > 0 ? input.budgetMaxIrr : Infinity;
+  const byId = new Map(catalog.map((p) => [p.id, p]));
+  const currentProducts = (input.currentProductIds || []).map((id) => byId.get(id)).filter((p) => Boolean(p));
+  const syntheticProfile = input.skinType || input.isPregnant || input.isBreastfeeding || allergies.length > 0 || input.sensitivityLevel ? {
+    skinType: input.skinType || "combination",
+    sensitivityLevel: input.sensitivityLevel || "moderate",
+    concerns: [...concerns],
+    allergies,
+    isPregnant: Boolean(input.isPregnant),
+    isBreastfeeding: Boolean(input.isBreastfeeding),
+    activeMedications: "",
+    budgetMin: 0,
+    budgetPreferred: Number.isFinite(budgetMax) ? budgetMax : 1e7,
+    budgetMax: Number.isFinite(budgetMax) ? budgetMax : 1e7,
+    routineTier: "balanced"
+  } : null;
+  let excludedOutOfStockCount = 0;
+  let excludedSafetyCount = 0;
+  const matches = [];
+  for (const p of catalog) {
+    if (p.status !== "active" || !p.isAvailable || p.stock <= 0) {
+      excludedOutOfStockCount += 1;
+      continue;
+    }
+    const effectivePriceIrr = p.priceIrr > 0 ? p.priceIrr : Math.round((p.priceUsd || 0) * 680);
+    if (effectivePriceIrr > budgetMax) {
+      continue;
+    }
+    const allIngLower = [
+      ...p.fullIngredients,
+      ...p.activeIngredients.map((a) => `${a.name} ${a.slug}`)
+    ].map((x) => x.toLowerCase());
+    if (avoided.some((av) => allIngLower.some((ing) => ing.includes(av)))) {
+      excludedSafetyCount += 1;
+      continue;
+    }
+    const fit = evaluateProductSafetyFit(syntheticProfile, currentProducts, p);
+    if (fit.status === "avoid") {
+      excludedSafetyCount += 1;
+      continue;
+    }
+    let score = 40;
+    const reasonsFa = [];
+    const reasonsEn = [];
+    if (input.skinType && p.skinSuitability.includes(input.skinType)) {
+      score += 22;
+      reasonsFa.push(`\u0645\u0646\u0627\u0633\u0628 \u062A\u06CC\u067E \u067E\u0648\u0633\u062A\u06CC ${input.skinType}`);
+      reasonsEn.push(`Suitable for ${input.skinType} skin`);
+    }
+    let concernHits = 0;
+    for (const c of p.intendedConcerns) {
+      if (concerns.has(c.toLowerCase())) {
+        concernHits += 1;
+      }
+    }
+    if (concernHits > 0) {
+      score += Math.min(24, concernHits * 12);
+      reasonsFa.push(`\u0647\u0645\u200C\u0631\u0627\u0633\u062A\u0627 \u0628\u0627 ${concernHits} \u0647\u062F\u0641 \u067E\u0648\u0633\u062A\u06CC \u0634\u0645\u0627`);
+      reasonsEn.push(`Matches ${concernHits} of your skin goals`);
+    }
+    let desiredHits = 0;
+    for (const d of desired) {
+      if (allIngLower.some((ing) => ing.includes(d))) desiredHits += 1;
+    }
+    if (desiredHits > 0) {
+      score += Math.min(14, desiredHits * 7);
+      reasonsFa.push("\u062D\u0627\u0648\u06CC \u062A\u0631\u06A9\u06CC\u0628 \u062F\u0644\u062E\u0648\u0627\u0647 \u0634\u0645\u0627");
+      reasonsEn.push("Contains your preferred active ingredient");
+    }
+    if (preferredCats.size > 0 && preferredCats.has(p.category.toLowerCase())) {
+      score += 10;
+    }
+    if (fit.status === "caution") {
+      score -= 8;
+      reasonsFa.push(...fit.reasonsFa);
+      reasonsEn.push(...fit.reasonsEn);
+    } else {
+      reasonsFa.push("\u0645\u0648\u062C\u0648\u062F \u062F\u0631 \u0627\u0646\u0628\u0627\u0631 \u0648 \u0633\u0627\u0632\u06AF\u0627\u0631 \u0628\u0627 \u0631\u0648\u062A\u06CC\u0646");
+      reasonsEn.push("In stock & routine-compatible");
+    }
+    matches.push({
+      productId: p.id,
+      sku: p.sku,
+      nameFa: p.nameFa,
+      nameEn: p.nameEn,
+      brand: p.brand,
+      category: p.category,
+      imageUrl: p.imageUrl,
+      priceIrr: effectivePriceIrr,
+      stock: p.stock,
+      matchScore: Math.max(1, Math.min(99, score)),
+      keyIngredients: p.activeIngredients.map((a) => `${a.name}${a.concentration ? ` (${a.concentration})` : ""}`),
+      routineCompatibility: fit.status === "caution" ? "caution" : "compatible",
+      reasonsFa,
+      reasonsEn
+    });
+  }
+  matches.sort((a, b) => b.matchScore - a.matchScore || a.priceIrr - b.priceIrr);
+  const limit = Math.max(1, Math.min(20, input.limit || 8));
+  return {
+    matches: matches.slice(0, limit),
+    excludedOutOfStockCount,
+    excludedSafetyCount
+  };
 }
 
 // server/services/ai.ts
@@ -4363,11 +5736,22 @@ async function deleteEncryptedTrackingPhoto(relativeRef) {
     }
   }
 }
+async function deleteAllUserTrackingPhotos(userId) {
+  if (!Number.isInteger(userId) || userId <= 0) return;
+  const userDir = path.resolve(PRIVATE_TRACKING_DIR, String(userId));
+  if (!userDir.startsWith(PRIVATE_TRACKING_DIR + path.sep)) return;
+  try {
+    await fs2.rm(userDir, { recursive: true, force: true });
+  } catch (err) {
+    console.warn("Could not clean up user tracking photo directory:", err);
+  }
+}
 
 // server.ts
 var __filename = fileURLToPath(import.meta.url);
 var __dirname = path2.dirname(__filename);
-var UPLOAD_DIR = path2.resolve(__dirname, "public", "uploads");
+var APP_ROOT = fs3.existsSync(path2.resolve(__dirname, "package.json")) ? __dirname : path2.resolve(__dirname, "..");
+var UPLOAD_DIR = path2.resolve(APP_ROOT, "public", "uploads");
 fs3.mkdirSync(UPLOAD_DIR, { recursive: true });
 var app = express();
 app.disable("x-powered-by");
@@ -4423,21 +5807,31 @@ app.use("/api", (req, res, next) => {
   const origJson = res.json.bind(res);
   res.json = ((body) => {
     const jsonStr = JSON.stringify(body);
-    if (jsonStr.length < 512 || res.headersSent) {
+    if (typeof jsonStr !== "string" || jsonStr.length < 512 || res.headersSent) {
       return origJson(body);
     }
-    try {
-      const rawBuf = Buffer.from(jsonStr, "utf8");
-      const compressed = supportsBr ? zlib.brotliCompressSync(rawBuf, {
-        params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 }
-      }) : zlib.gzipSync(rawBuf, { level: 6 });
+    const rawBuf = Buffer.from(jsonStr, "utf8");
+    const finish = (err, compressed) => {
+      if (res.headersSent) return;
+      if (err || !compressed) {
+        origJson(body);
+        return;
+      }
       res.setHeader("Content-Type", "application/json; charset=utf-8");
       res.setHeader("Content-Encoding", supportsBr ? "br" : "gzip");
       res.vary("Accept-Encoding");
-      return res.send(compressed);
-    } catch {
-      return origJson(body);
+      res.send(compressed);
+    };
+    if (supportsBr) {
+      zlib.brotliCompress(
+        rawBuf,
+        { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } },
+        finish
+      );
+    } else {
+      zlib.gzip(rawBuf, { level: 6 }, finish);
     }
+    return res;
   });
   return next();
 });
@@ -4472,12 +5866,24 @@ function resolveFrontendBase() {
   }
   return "";
 }
+var MAX_RATE_WINDOW_ENTRIES = 1e4;
+function pruneRateWindowIfFull(map, now) {
+  if (map.size < MAX_RATE_WINDOW_ENTRIES) return;
+  for (const [k, v] of map.entries()) {
+    if (v.resetAt < now) map.delete(k);
+  }
+  if (map.size >= MAX_RATE_WINDOW_ENTRIES) {
+    const firstKey = map.keys().next().value;
+    if (firstKey !== void 0) map.delete(firstKey);
+  }
+}
 var aiRateWindow = /* @__PURE__ */ new Map();
 function aiRateLimit(req, res, next) {
   const key = req.ip || "unknown";
   const now = Date.now();
   const entry = aiRateWindow.get(key);
   if (!entry || entry.resetAt < now) {
+    pruneRateWindowIfFull(aiRateWindow, now);
     aiRateWindow.set(key, { count: 1, resetAt: now + 6e4 });
     return next();
   }
@@ -4493,6 +5899,7 @@ function paymentRateLimit(req, res, next) {
   const now = Date.now();
   const entry = paymentRateWindow.get(key);
   if (!entry || entry.resetAt < now) {
+    pruneRateWindowIfFull(paymentRateWindow, now);
     paymentRateWindow.set(key, { count: 1, resetAt: now + 6e4 });
     return next();
   }
@@ -4643,7 +6050,7 @@ async function loadVerifiedBuyerUserIdsForProduct(productId) {
     userId: orders.userId,
     items: orders.items,
     status: orders.status
-  }).from(orders).where(and2(eq4(orders.paymentStatus, "paid"), ne(orders.status, "cancelled")));
+  }).from(orders).where(and3(eq5(orders.paymentStatus, "paid"), ne(orders.status, "cancelled")));
   const buyerIds = /* @__PURE__ */ new Set();
   for (const ord of paidOrders) {
     if (!Array.isArray(ord.items)) continue;
@@ -4760,7 +6167,7 @@ app.get("/api/products/stats", async (req, res) => {
       db.select({
         userId: orders.userId,
         items: orders.items
-      }).from(orders).where(and2(eq4(orders.paymentStatus, "paid"), ne(orders.status, "cancelled"))),
+      }).from(orders).where(and3(eq5(orders.paymentStatus, "paid"), ne(orders.status, "cancelled"))),
       db.select({
         id: communityTopics.id,
         taggedProductIds: communityTopics.taggedProductIds
@@ -4851,7 +6258,7 @@ app.get("/api/products/:id/reviews", optionalAuth, async (req, res) => {
     const viewerUserId = req.dbUser?.id ?? null;
     const viewerIsAdmin = req.dbUser?.role === "admin";
     const [rows, verifiedBuyers] = await Promise.all([
-      db.select().from(productReviews).where(eq4(productReviews.productId, productId)).orderBy(desc(productReviews.createdAt)),
+      db.select().from(productReviews).where(eq5(productReviews.productId, productId)).orderBy(desc(productReviews.createdAt)),
       loadVerifiedBuyerUserIdsForProduct(productId)
     ]);
     const authorAvatarMap = await loadUsersAvatarMap(rows.map((r) => r.userId));
@@ -4917,12 +6324,12 @@ app.post("/api/products/:id/reviews", requireAuth, async (req, res) => {
     return res.status(400).json({ error: "Please provide a valid rating (1-5) and comment" });
   }
   try {
-    const [prod] = await db.select().from(products).where(eq4(products.id, productId)).limit(1);
+    const [prod] = await db.select().from(products).where(eq5(products.id, productId)).limit(1);
     if (!prod) {
       return res.status(404).json({ error: "Product not found" });
     }
     const [profileRows, verifiedBuyers] = await Promise.all([
-      db.select({ skinType: skinProfiles.skinType }).from(skinProfiles).where(eq4(skinProfiles.userId, req.dbUser.id)).limit(1),
+      db.select({ skinType: skinProfiles.skinType }).from(skinProfiles).where(eq5(skinProfiles.userId, req.dbUser.id)).limit(1),
       loadVerifiedBuyerUserIdsForProduct(productId)
     ]);
     const profile = profileRows[0];
@@ -4963,14 +6370,14 @@ app.delete("/api/products/:id/reviews/:reviewId", requireAuth, async (req, res) 
     return res.status(400).json({ error: "Invalid review ID" });
   }
   try {
-    const [existing] = await db.select().from(productReviews).where(and2(eq4(productReviews.id, reviewId), eq4(productReviews.productId, productId))).limit(1);
+    const [existing] = await db.select().from(productReviews).where(and3(eq5(productReviews.id, reviewId), eq5(productReviews.productId, productId))).limit(1);
     if (!existing) {
       return res.status(404).json({ error: "Review not found" });
     }
     if (existing.userId !== req.dbUser.id && req.dbUser.role !== "admin") {
       return res.status(403).json({ error: "You can only delete your own review" });
     }
-    await db.delete(productReviews).where(eq4(productReviews.id, reviewId));
+    await db.delete(productReviews).where(eq5(productReviews.id, reviewId));
     invalidateProductEngagementCache();
     res.json({ deleted: true });
   } catch (error) {
@@ -4983,7 +6390,7 @@ async function sanitizeTaggedProductIds(rawIds) {
     new Set((rawIds || []).filter((id) => Number.isInteger(id) && id > 0))
   ).slice(0, 5);
   if (uniqueIds.length === 0) return [];
-  const validRows = await db.select({ id: products.id }).from(products).where(and2(inArray(products.id, uniqueIds), eq4(products.status, "active")));
+  const validRows = await db.select({ id: products.id }).from(products).where(and3(inArray(products.id, uniqueIds), eq5(products.status, "active")));
   const validSet = new Set(validRows.map((r) => r.id));
   return uniqueIds.filter((id) => validSet.has(id));
 }
@@ -5009,7 +6416,7 @@ async function loadTaggedProductsMap(ids) {
 }
 async function buildEnrichedTopics(topicRows, viewerUserId, verifiedBuyersForProduct, viewerIsAdmin = false) {
   const topicIds = topicRows.map((t) => t.id);
-  const replyRows = topicIds.length > 0 ? await db.select().from(communityReplies).where(inArray(communityReplies.topicId, topicIds)).orderBy(asc(communityReplies.createdAt)) : [];
+  const replyRows = topicIds.length > 0 ? await db.select().from(communityReplies).where(inArray(communityReplies.topicId, topicIds)).orderBy(asc2(communityReplies.createdAt)) : [];
   const voteRows = topicIds.length > 0 ? await db.select().from(topicVotes).where(inArray(topicVotes.topicId, topicIds)) : [];
   const allTaggedIds = [];
   const allAuthorIds = [];
@@ -5152,14 +6559,14 @@ app.get("/api/topics", requireAuth, async (req, res) => {
     const category = typeof req.query.category === "string" ? req.query.category : "all";
     const conditions = [];
     if (filter === "mine") {
-      conditions.push(eq4(communityTopics.userId, userId));
+      conditions.push(eq5(communityTopics.userId, userId));
     } else if (filter === "others") {
       conditions.push(ne(communityTopics.userId, userId));
     }
     if (category && category !== "all") {
-      conditions.push(eq4(communityTopics.category, category));
+      conditions.push(eq5(communityTopics.category, category));
     }
-    const topicRows = conditions.length > 0 ? await db.select().from(communityTopics).where(and2(...conditions)).orderBy(desc(communityTopics.createdAt)) : await db.select().from(communityTopics).orderBy(desc(communityTopics.createdAt));
+    const topicRows = conditions.length > 0 ? await db.select().from(communityTopics).where(and3(...conditions)).orderBy(desc(communityTopics.createdAt)) : await db.select().from(communityTopics).orderBy(desc(communityTopics.createdAt));
     const enriched = await buildEnrichedTopics(
       topicRows,
       userId,
@@ -5194,18 +6601,18 @@ app.post("/api/topics/:id/vote", requireAuth, async (req, res) => {
   }
   try {
     const userId = req.dbUser.id;
-    const [topic] = await db.select().from(communityTopics).where(eq4(communityTopics.id, topicId)).limit(1);
+    const [topic] = await db.select().from(communityTopics).where(eq5(communityTopics.id, topicId)).limit(1);
     if (!topic) {
       return res.status(404).json({ error: "Topic not found" });
     }
-    const [existing] = await db.select().from(topicVotes).where(and2(eq4(topicVotes.topicId, topicId), eq4(topicVotes.userId, userId))).limit(1);
+    const [existing] = await db.select().from(topicVotes).where(and3(eq5(topicVotes.topicId, topicId), eq5(topicVotes.userId, userId))).limit(1);
     let nextUserVote = parsed.data.vote;
     if (existing) {
       if (existing.vote === parsed.data.vote) {
-        await db.delete(topicVotes).where(eq4(topicVotes.id, existing.id));
+        await db.delete(topicVotes).where(eq5(topicVotes.id, existing.id));
         nextUserVote = 0;
       } else {
-        await db.update(topicVotes).set({ vote: parsed.data.vote }).where(eq4(topicVotes.id, existing.id));
+        await db.update(topicVotes).set({ vote: parsed.data.vote }).where(eq5(topicVotes.id, existing.id));
       }
     } else {
       await db.insert(topicVotes).values({
@@ -5214,8 +6621,8 @@ app.post("/api/topics/:id/vote", requireAuth, async (req, res) => {
         vote: parsed.data.vote
       });
     }
-    const updatedVotes = await db.select().from(topicVotes).where(eq4(topicVotes.topicId, topicId));
-    const [{ value: replyTotal }] = await db.select({ value: count2() }).from(communityReplies).where(eq4(communityReplies.topicId, topicId));
+    const updatedVotes = await db.select().from(topicVotes).where(eq5(topicVotes.topicId, topicId));
+    const [{ value: replyTotal }] = await db.select({ value: count2() }).from(communityReplies).where(eq5(communityReplies.topicId, topicId));
     const likeCount = updatedVotes.filter((v) => v.vote === 1).length;
     const dislikeCount = updatedVotes.filter((v) => v.vote === -1).length;
     invalidateProductEngagementCache();
@@ -5244,7 +6651,7 @@ app.post("/api/topics", requireAuth, async (req, res) => {
   }
   try {
     const userId = req.dbUser.id;
-    const [profile] = await db.select({ skinType: skinProfiles.skinType }).from(skinProfiles).where(eq4(skinProfiles.userId, userId)).limit(1);
+    const [profile] = await db.select({ skinType: skinProfiles.skinType }).from(skinProfiles).where(eq5(skinProfiles.userId, userId)).limit(1);
     const validTaggedIds = await sanitizeTaggedProductIds(parsed.data.taggedProductIds);
     const taggedMap = await loadTaggedProductsMap(validTaggedIds);
     const authorName = req.dbUser.displayName?.trim() || (req.dbUser.email && !req.dbUser.email.endsWith("@beautyt.local") && !req.dbUser.email.endsWith("@cafebeauty.local") ? req.dbUser.email.split("@")[0] : "Cafe Beauty Member");
@@ -5295,7 +6702,7 @@ app.post("/api/topics/:id/replies", requireAuth, async (req, res) => {
     return res.status(400).json({ error: "Please enter a valid reply" });
   }
   try {
-    const [topic] = await db.select().from(communityTopics).where(eq4(communityTopics.id, topicId)).limit(1);
+    const [topic] = await db.select().from(communityTopics).where(eq5(communityTopics.id, topicId)).limit(1);
     if (!topic) {
       return res.status(404).json({ error: "Topic not found" });
     }
@@ -5336,14 +6743,14 @@ app.delete("/api/topics/:id", requireAuth, async (req, res) => {
     return res.status(400).json({ error: "Invalid topic ID" });
   }
   try {
-    const [existing] = await db.select().from(communityTopics).where(eq4(communityTopics.id, topicId)).limit(1);
+    const [existing] = await db.select().from(communityTopics).where(eq5(communityTopics.id, topicId)).limit(1);
     if (!existing) {
       return res.status(404).json({ error: "Topic not found" });
     }
     if (existing.userId !== req.dbUser.id && req.dbUser.role !== "admin") {
       return res.status(403).json({ error: "You can only delete your own topic" });
     }
-    await db.delete(communityTopics).where(eq4(communityTopics.id, topicId));
+    await db.delete(communityTopics).where(eq5(communityTopics.id, topicId));
     invalidateProductEngagementCache();
     res.json({ deleted: true });
   } catch (error) {
@@ -5358,14 +6765,14 @@ app.delete("/api/topics/:id/replies/:replyId", requireAuth, async (req, res) => 
     return res.status(400).json({ error: "Invalid reply ID" });
   }
   try {
-    const [existing] = await db.select().from(communityReplies).where(and2(eq4(communityReplies.id, replyId), eq4(communityReplies.topicId, topicId))).limit(1);
+    const [existing] = await db.select().from(communityReplies).where(and3(eq5(communityReplies.id, replyId), eq5(communityReplies.topicId, topicId))).limit(1);
     if (!existing) {
       return res.status(404).json({ error: "Reply not found" });
     }
     if (existing.userId !== req.dbUser.id && req.dbUser.role !== "admin") {
       return res.status(403).json({ error: "You can only delete your own reply" });
     }
-    await db.delete(communityReplies).where(eq4(communityReplies.id, replyId));
+    await db.delete(communityReplies).where(eq5(communityReplies.id, replyId));
     invalidateProductEngagementCache();
     res.json({ deleted: true });
   } catch (error) {
@@ -5437,6 +6844,7 @@ function checkOtpRateLimit(key) {
   const now = Date.now();
   const entry = otpRateWindow.get(key);
   if (!entry || entry.resetAt < now) {
+    pruneRateWindowIfFull(otpRateWindow, now);
     otpRateWindow.set(key, { count: 1, resetAt: now + 5 * 6e4 });
     return true;
   }
@@ -5458,13 +6866,13 @@ app.post("/api/auth/otp/request", async (req, res) => {
     const salt = crypto3.randomBytes(16).toString("hex");
     const codeHash = crypto3.scryptSync(code, salt, 32).toString("hex");
     const expiresAt = new Date(Date.now() + 5 * 6e4);
-    await db.update(otpCodes).set({ consumed: true }).where(eq4(otpCodes.phone, phone));
+    await db.update(otpCodes).set({ consumed: true }).where(eq5(otpCodes.phone, phone));
     const [insertedOtp] = await db.insert(otpCodes).values({ phone, codeHash, salt, expiresAt }).returning({ id: otpCodes.id });
     let smsResult;
     try {
       smsResult = await sendKavenegarOtpSms(phone, code);
     } catch (smsErr) {
-      await db.update(otpCodes).set({ consumed: true }).where(eq4(otpCodes.id, insertedOtp.id));
+      await db.update(otpCodes).set({ consumed: true }).where(eq5(otpCodes.id, insertedOtp.id));
       console.error("Kavenegar OTP send failed:", smsErr);
       return res.status(502).json({
         error: smsErr instanceof Error ? smsErr.message : "\u0627\u0631\u0633\u0627\u0644 \u067E\u06CC\u0627\u0645\u06A9 \u062A\u0627\u06CC\u06CC\u062F \u0628\u0627 \u062E\u0637\u0627 \u0645\u0648\u0627\u062C\u0647 \u0634\u062F"
@@ -5496,21 +6904,21 @@ app.post("/api/auth/otp/verify", async (req, res) => {
   }
   try {
     await ensureDatabaseSeeded();
-    const [otpRow] = await db.select().from(otpCodes).where(and2(eq4(otpCodes.phone, phone), eq4(otpCodes.consumed, false))).orderBy(desc(otpCodes.createdAt)).limit(1);
+    const [otpRow] = await db.select().from(otpCodes).where(and3(eq5(otpCodes.phone, phone), eq5(otpCodes.consumed, false))).orderBy(desc(otpCodes.createdAt)).limit(1);
     if (!otpRow || otpRow.expiresAt < /* @__PURE__ */ new Date() || otpRow.attempts >= 5) {
       return res.status(401).json({ error: "OTP expired or invalid. Request a new code." });
     }
     const candidateHash = crypto3.scryptSync(code, otpRow.salt, 32);
     const storedHash = Buffer.from(otpRow.codeHash, "hex");
     if (candidateHash.length !== storedHash.length || !crypto3.timingSafeEqual(candidateHash, storedHash)) {
-      await db.update(otpCodes).set({ attempts: otpRow.attempts + 1 }).where(eq4(otpCodes.id, otpRow.id));
+      await db.update(otpCodes).set({ attempts: sql`${otpCodes.attempts} + 1` }).where(and3(eq5(otpCodes.id, otpRow.id), lt(otpCodes.attempts, 5)));
       return res.status(401).json({ error: "Incorrect verification code" });
     }
-    await db.update(otpCodes).set({ consumed: true }).where(eq4(otpCodes.id, otpRow.id));
+    await db.update(otpCodes).set({ consumed: true }).where(eq5(otpCodes.id, otpRow.id));
     const phoneUid = `phone:${phone}`;
-    let [user] = await db.select().from(users).where(eq4(users.phone, phone)).limit(1);
+    let [user] = await db.select().from(users).where(eq5(users.phone, phone)).limit(1);
     if (!user) {
-      [user] = await db.select().from(users).where(eq4(users.uid, phoneUid)).limit(1);
+      [user] = await db.select().from(users).where(eq5(users.uid, phoneUid)).limit(1);
     }
     if (!user) {
       const [created] = await db.insert(users).values({
@@ -5522,7 +6930,7 @@ app.post("/api/auth/otp/verify", async (req, res) => {
       }).returning();
       user = created;
     } else if (displayName && !user.displayName) {
-      const [updated] = await db.update(users).set({ displayName }).where(eq4(users.id, user.id)).returning();
+      const [updated] = await db.update(users).set({ displayName }).where(eq5(users.id, user.id)).returning();
       user = updated;
     }
     const token = signOtpSessionToken(user.uid);
@@ -5542,7 +6950,7 @@ app.get("/api/me", requireAuth, async (req, res) => {
   try {
     await ensureDatabaseSeeded();
     const user = req.dbUser;
-    const [profile] = await db.select().from(skinProfiles).where(eq4(skinProfiles.userId, user.id)).limit(1);
+    const [profile] = await db.select().from(skinProfiles).where(eq5(skinProfiles.userId, user.id)).limit(1);
     res.json({ user: serializeUserForClient(user), skinProfile: profile || null });
   } catch (error) {
     console.error("Failed to fetch user profile:", error);
@@ -5572,7 +6980,7 @@ app.patch("/api/me", requireAuth, async (req, res) => {
       }
       patchData.phone = normalized;
     }
-    const [updated] = await db.update(users).set(patchData).where(eq4(users.id, req.dbUser.id)).returning();
+    const [updated] = await db.update(users).set(patchData).where(eq5(users.id, req.dbUser.id)).returning();
     res.json(serializeUserForClient(updated));
   } catch (error) {
     console.error("Failed to update preferences:", error);
@@ -5624,7 +7032,7 @@ app.put("/api/me/avatar", requireAuth, async (req, res) => {
     const [updated] = await db.update(users).set({
       avatarUrl: nextAvatarUrl,
       avatarSettings: mergedSettings
-    }).where(eq4(users.id, req.dbUser.id)).returning();
+    }).where(eq5(users.id, req.dbUser.id)).returning();
     invalidateProductEngagementCache();
     res.json({ user: serializeUserForClient(updated) });
   } catch (error) {
@@ -5649,7 +7057,7 @@ app.delete("/api/me/avatar", requireAuth, async (req, res) => {
     const [updated] = await db.update(users).set({
       avatarUrl: null,
       avatarSettings: cleanedSettings
-    }).where(eq4(users.id, req.dbUser.id)).returning();
+    }).where(eq5(users.id, req.dbUser.id)).returning();
     invalidateProductEngagementCache();
     res.json({ user: serializeUserForClient(updated) });
   } catch (error) {
@@ -5667,7 +7075,7 @@ app.get("/api/users/:id/avatar", optionalAuth, async (req, res) => {
       id: users.id,
       avatarUrl: users.avatarUrl,
       avatarSettings: users.avatarSettings
-    }).from(users).where(eq4(users.id, targetUserId)).limit(1);
+    }).from(users).where(eq5(users.id, targetUserId)).limit(1);
     if (!target || !target.avatarUrl) {
       return res.status(404).json({ error: "Avatar not set" });
     }
@@ -5699,13 +7107,14 @@ var addressSchema = z.object({
   fullName: z.string().min(2).max(120),
   phone: z.string().min(6).max(30),
   address: z.string().min(5).max(300),
+  province: z.string().max(80).default(""),
   city: z.string().min(2).max(80),
   postalCode: z.string().min(3).max(20),
   isDefault: z.boolean().default(false)
 });
 app.get("/api/addresses", requireAuth, async (req, res) => {
   try {
-    const rows = await db.select().from(savedAddresses).where(eq4(savedAddresses.userId, req.dbUser.id)).orderBy(desc(savedAddresses.isDefault), desc(savedAddresses.id));
+    const rows = await db.select().from(savedAddresses).where(eq5(savedAddresses.userId, req.dbUser.id)).orderBy(desc(savedAddresses.isDefault), desc(savedAddresses.id));
     res.json(rows);
   } catch (error) {
     console.error("Addresses fetch error:", error);
@@ -5717,10 +7126,10 @@ app.post("/api/addresses", requireAuth, async (req, res) => {
   if (!parsed.success) return res.status(400).json({ error: "Invalid address fields" });
   try {
     const userId = req.dbUser.id;
-    const existing = await db.select({ id: savedAddresses.id }).from(savedAddresses).where(eq4(savedAddresses.userId, userId));
+    const existing = await db.select({ id: savedAddresses.id }).from(savedAddresses).where(eq5(savedAddresses.userId, userId));
     const shouldBeDefault = parsed.data.isDefault || existing.length === 0;
     if (shouldBeDefault) {
-      await db.update(savedAddresses).set({ isDefault: false }).where(eq4(savedAddresses.userId, userId));
+      await db.update(savedAddresses).set({ isDefault: false }).where(eq5(savedAddresses.userId, userId));
     }
     const [created] = await db.insert(savedAddresses).values({ userId, ...parsed.data, isDefault: shouldBeDefault }).returning();
     res.json(created);
@@ -5738,9 +7147,9 @@ app.patch("/api/addresses/:id", requireAuth, async (req, res) => {
   try {
     const userId = req.dbUser.id;
     if (parsed.data.isDefault) {
-      await db.update(savedAddresses).set({ isDefault: false }).where(eq4(savedAddresses.userId, userId));
+      await db.update(savedAddresses).set({ isDefault: false }).where(eq5(savedAddresses.userId, userId));
     }
-    const [updated] = await db.update(savedAddresses).set(parsed.data).where(and2(eq4(savedAddresses.id, id), eq4(savedAddresses.userId, userId))).returning();
+    const [updated] = await db.update(savedAddresses).set(parsed.data).where(and3(eq5(savedAddresses.id, id), eq5(savedAddresses.userId, userId))).returning();
     if (!updated) return res.status(404).json({ error: "Address not found" });
     res.json(updated);
   } catch (error) {
@@ -5752,7 +7161,7 @@ app.delete("/api/addresses/:id", requireAuth, async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id)) return res.status(400).json({ error: "Invalid address ID" });
   try {
-    await db.delete(savedAddresses).where(and2(eq4(savedAddresses.id, id), eq4(savedAddresses.userId, req.dbUser.id)));
+    await db.delete(savedAddresses).where(and3(eq5(savedAddresses.id, id), eq5(savedAddresses.userId, req.dbUser.id)));
     res.json({ deleted: true });
   } catch (error) {
     console.error("Address delete error:", error);
@@ -5796,19 +7205,19 @@ app.put("/api/profile", requireAuth, async (req, res) => {
   }
 });
 async function buildFullUserBeautyContext(userId) {
-  const [profile] = await db.select().from(skinProfiles).where(eq4(skinProfiles.userId, userId)).limit(1);
-  const [latestAssessment] = await db.select().from(assessments).where(eq4(assessments.userId, userId)).orderBy(desc(assessments.createdAt)).limit(1);
-  const [activeRoutine] = await db.select().from(routines).where(and2(eq4(routines.userId, userId), eq4(routines.isActive, true))).orderBy(desc(routines.createdAt)).limit(1);
+  const [profile] = await db.select().from(skinProfiles).where(eq5(skinProfiles.userId, userId)).limit(1);
+  const [latestAssessment] = await db.select().from(assessments).where(eq5(assessments.userId, userId)).orderBy(desc(assessments.createdAt)).limit(1);
+  const [activeRoutine] = await db.select().from(routines).where(and3(eq5(routines.userId, userId), eq5(routines.isActive, true))).orderBy(desc(routines.createdAt)).limit(1);
   let activeSteps = [];
   if (activeRoutine) {
-    const joined = await db.select({ step: routineSteps, product: products }).from(routineSteps).innerJoin(products, eq4(routineSteps.productId, products.id)).where(eq4(routineSteps.routineId, activeRoutine.id));
+    const joined = await db.select({ step: routineSteps, product: products }).from(routineSteps).innerJoin(products, eq5(routineSteps.productId, products.id)).where(eq5(routineSteps.routineId, activeRoutine.id));
     activeSteps = joined.map((j) => ({
       period: j.step.period,
       scheduledTime: j.step.scheduledTime,
       product: j.product
     }));
   }
-  const recentJourney = await db.select().from(skinJourneyEntries).where(eq4(skinJourneyEntries.userId, userId)).orderBy(desc(skinJourneyEntries.createdAt)).limit(3);
+  const recentJourney = await db.select().from(skinJourneyEntries).where(eq5(skinJourneyEntries.userId, userId)).orderBy(desc(skinJourneyEntries.createdAt)).limit(3);
   const recentTrackingCheckins = await db.select({
     id: skinProgressCheckins.id,
     sequenceNumber: skinProgressCheckins.sequenceNumber,
@@ -5821,7 +7230,7 @@ async function buildFullUserBeautyContext(userId) {
     routineSuggestionFa: skinProgressCheckins.routineSuggestionFa,
     isApproximate: skinProgressCheckins.isApproximate,
     createdAt: skinProgressCheckins.createdAt
-  }).from(skinProgressCheckins).where(eq4(skinProgressCheckins.userId, userId)).orderBy(desc(skinProgressCheckins.createdAt)).limit(5);
+  }).from(skinProgressCheckins).where(eq5(skinProgressCheckins.userId, userId)).orderBy(desc(skinProgressCheckins.createdAt)).limit(5);
   const profileSummary = profile ? `Skin type: ${profile.skinType}, Sensitivity: ${profile.sensitivityLevel}, Concerns: ${profile.concerns.join(", ") || "none"}, Current products: ${profile.currentProducts || "none"}, Reactions: ${profile.productReactions || "none"}, Allergies: ${profile.allergies.join(", ") || "none"}, Sunscreen habit: ${profile.sunscreenHabit}, Pregnant: ${profile.isPregnant}, Breastfeeding: ${profile.isBreastfeeding}, Tier: ${profile.routineTier}` : "No questionnaire saved yet.";
   const visualObservationsSummary = latestAssessment && latestAssessment.visualObservations.length > 0 ? `Scan summary: ${latestAssessment.aiSummaryEn} | Observations: ${JSON.stringify(latestAssessment.visualObservations)}` : "No recent facial/scalp photographs analyzed yet.";
   const activeRoutineSummary = activeSteps.length > 0 ? activeSteps.map(
@@ -6104,7 +7513,7 @@ app.post("/api/assessments/generate-routine", requireAuth, aiRateLimit, async (r
       redFlagsDetected: plan.redFlagsDetected,
       expiresAt
     }).returning();
-    await db.update(routines).set({ isActive: false }).where(eq4(routines.userId, userId));
+    await db.update(routines).set({ isActive: false }).where(eq5(routines.userId, userId));
     const tierTitles = {
       basic: { en: "Essential Barrier Plan", fa: "\u0631\u0648\u062A\u06CC\u0646 \u067E\u0627\u06CC\u0647 \u0648 \u0636\u0631\u0648\u0631\u06CC \u0645\u062D\u0627\u0641\u0638\u062A \u067E\u0648\u0633\u062A" },
       balanced: { en: "Balanced Science Routine", fa: "\u0631\u0648\u062A\u06CC\u0646 \u0639\u0644\u0645\u06CC \u0645\u062A\u0639\u0627\u062F\u0644 \u0631\u0648\u0632\u0627\u0646\u0647" },
@@ -6151,7 +7560,7 @@ app.post("/api/assessments/generate-routine", requireAuth, aiRateLimit, async (r
         })
       );
     }
-    const existingReminders = await db.select().from(reminders).where(eq4(reminders.userId, userId));
+    const existingReminders = await db.select().from(reminders).where(eq5(reminders.userId, userId));
     if (existingReminders.length === 0) {
       await db.insert(reminders).values([
         {
@@ -6200,8 +7609,8 @@ app.post("/api/assessments/generate-routine", requireAuth, aiRateLimit, async (r
 });
 app.get("/api/assessments", requireAuth, async (req, res) => {
   try {
-    await db.delete(assessments).where(and2(eq4(assessments.userId, req.dbUser.id), lt(assessments.expiresAt, /* @__PURE__ */ new Date())));
-    const rows = await db.select().from(assessments).where(eq4(assessments.userId, req.dbUser.id)).orderBy(desc(assessments.createdAt));
+    await db.delete(assessments).where(and3(eq5(assessments.userId, req.dbUser.id), lt(assessments.expiresAt, /* @__PURE__ */ new Date())));
+    const rows = await db.select().from(assessments).where(eq5(assessments.userId, req.dbUser.id)).orderBy(desc(assessments.createdAt));
     res.json(rows);
   } catch (error) {
     console.error("Failed to fetch assessments:", error);
@@ -6210,7 +7619,7 @@ app.get("/api/assessments", requireAuth, async (req, res) => {
 });
 app.delete("/api/assessments", requireAuth, async (req, res) => {
   try {
-    await db.delete(assessments).where(eq4(assessments.userId, req.dbUser.id));
+    await db.delete(assessments).where(eq5(assessments.userId, req.dbUser.id));
     await db.insert(auditLogs).values({
       userId: req.dbUser.id,
       action: "delete_assessments_gdpr",
@@ -6227,7 +7636,7 @@ app.get("/api/ai/home-insights", requireAuth, aiRateLimit, async (req, res) => {
     await ensureDatabaseSeeded();
     const userId = req.dbUser.id;
     const ctx = await buildFullUserBeautyContext(userId);
-    const catalog = await db.select().from(products).where(and2(eq4(products.status, "active"), eq4(products.isAvailable, true)));
+    const catalog = await db.select().from(products).where(and3(eq5(products.status, "active"), eq5(products.isAvailable, true)));
     const activeIds = new Set(ctx.activeSteps.map((s) => s.product.id));
     const safeCatalog = catalog.filter((p) => {
       if (activeIds.has(p.id)) return false;
@@ -6286,7 +7695,7 @@ app.post("/api/ai/product-fit", requireAuth, aiRateLimit, async (req, res) => {
   try {
     await ensureDatabaseSeeded();
     const userId = req.dbUser.id;
-    const [prod] = await db.select().from(products).where(eq4(products.id, parsed.data.productId)).limit(1);
+    const [prod] = await db.select().from(products).where(eq5(products.id, parsed.data.productId)).limit(1);
     if (!prod) return res.status(404).json({ error: "Product not found" });
     const ctx = await buildFullUserBeautyContext(userId);
     const safety = evaluateProductSafetyFit(
@@ -6338,8 +7747,8 @@ app.post("/api/ai/compare-products", optionalAuth, aiRateLimit, async (req, res)
   }
   try {
     await ensureDatabaseSeeded();
-    const [prodA] = await db.select().from(products).where(eq4(products.id, parsed.data.productAId)).limit(1);
-    const [prodB] = await db.select().from(products).where(eq4(products.id, parsed.data.productBId)).limit(1);
+    const [prodA] = await db.select().from(products).where(eq5(products.id, parsed.data.productAId)).limit(1);
+    const [prodB] = await db.select().from(products).where(eq5(products.id, parsed.data.productBId)).limit(1);
     if (!prodA || !prodB) {
       return res.status(404).json({ error: "One or both selected products were not found" });
     }
@@ -6569,7 +7978,7 @@ app.get("/api/ai/chat/history", requireAuth, async (req, res) => {
       text: aiChatMessages.text,
       meta: aiChatMessages.meta,
       createdAt: aiChatMessages.createdAt
-    }).from(aiChatMessages).where(eq4(aiChatMessages.userId, req.dbUser.id)).orderBy(asc(aiChatMessages.createdAt), asc(aiChatMessages.id)).limit(80);
+    }).from(aiChatMessages).where(eq5(aiChatMessages.userId, req.dbUser.id)).orderBy(asc2(aiChatMessages.createdAt), asc2(aiChatMessages.id)).limit(80);
     res.json(rows);
   } catch (error) {
     console.error("Load AI chat history error:", error);
@@ -6578,7 +7987,7 @@ app.get("/api/ai/chat/history", requireAuth, async (req, res) => {
 });
 app.delete("/api/ai/chat/history", requireAuth, async (req, res) => {
   try {
-    await db.delete(aiChatMessages).where(eq4(aiChatMessages.userId, req.dbUser.id));
+    await db.delete(aiChatMessages).where(eq5(aiChatMessages.userId, req.dbUser.id));
     res.json({ cleared: true });
   } catch (error) {
     console.error("Clear AI chat history error:", error);
@@ -6605,10 +8014,10 @@ app.post("/api/ai/chat", requireAuth, aiRateLimit, async (req, res) => {
       shortDescFa: products.shortDescFa,
       shortDescEn: products.shortDescEn,
       priceIrr: products.priceIrr
-    }).from(products).where(and2(eq4(products.status, "active"), eq4(products.isAvailable, true)));
+    }).from(products).where(and3(eq5(products.status, "active"), eq5(products.isAvailable, true)));
     let effectiveHistory = parsed.data.history;
     if (effectiveHistory.length === 0) {
-      const recentStored = await db.select({ role: aiChatMessages.role, text: aiChatMessages.text }).from(aiChatMessages).where(eq4(aiChatMessages.userId, userId)).orderBy(desc(aiChatMessages.createdAt), desc(aiChatMessages.id)).limit(10);
+      const recentStored = await db.select({ role: aiChatMessages.role, text: aiChatMessages.text }).from(aiChatMessages).where(eq5(aiChatMessages.userId, userId)).orderBy(desc(aiChatMessages.createdAt), desc(aiChatMessages.id)).limit(10);
       effectiveHistory = recentStored.reverse().map((m) => ({ role: m.role === "ai" ? "ai" : "user", text: m.text }));
     }
     const contextSummary = [
@@ -6655,10 +8064,10 @@ app.post("/api/ai/scan-ingredients", requireAuth, aiRateLimit, async (req, res) 
   try {
     await ensureDatabaseSeeded();
     const userId = req.dbUser.id;
-    const activeRoutineRows = await db.select().from(routines).where(and2(eq4(routines.userId, userId), eq4(routines.isActive, true))).limit(1);
+    const activeRoutineRows = await db.select().from(routines).where(and3(eq5(routines.userId, userId), eq5(routines.isActive, true))).limit(1);
     const activeActives = [];
     if (activeRoutineRows.length > 0) {
-      const steps = await db.select({ activeIngredients: products.activeIngredients }).from(routineSteps).innerJoin(products, eq4(routineSteps.productId, products.id)).where(eq4(routineSteps.routineId, activeRoutineRows[0].id));
+      const steps = await db.select({ activeIngredients: products.activeIngredients }).from(routineSteps).innerJoin(products, eq5(routineSteps.productId, products.id)).where(eq5(routineSteps.routineId, activeRoutineRows[0].id));
       for (const s of steps) {
         for (const ing of s.activeIngredients) {
           activeActives.push(`${ing.name} (${ing.concentration})`);
@@ -6702,10 +8111,10 @@ app.post("/api/ai/follow-up", requireAuth, aiRateLimit, async (req, res) => {
   }
   try {
     const userId = req.dbUser.id;
-    const [activeRoutine] = await db.select().from(routines).where(and2(eq4(routines.userId, userId), eq4(routines.isActive, true))).limit(1);
+    const [activeRoutine] = await db.select().from(routines).where(and3(eq5(routines.userId, userId), eq5(routines.isActive, true))).limit(1);
     let activeProductsSummary = "No active routine recorded.";
     if (activeRoutine) {
-      const steps = await db.select({ nameEn: products.nameEn, actives: products.activeIngredients }).from(routineSteps).innerJoin(products, eq4(routineSteps.productId, products.id)).where(eq4(routineSteps.routineId, activeRoutine.id));
+      const steps = await db.select({ nameEn: products.nameEn, actives: products.activeIngredients }).from(routineSteps).innerJoin(products, eq5(routineSteps.productId, products.id)).where(eq5(routineSteps.routineId, activeRoutine.id));
       activeProductsSummary = steps.map((s) => `${s.nameEn} (${s.actives.map((a) => a.name).join(", ")})`).join("; ");
     }
     try {
@@ -6756,7 +8165,7 @@ app.get("/api/routines/active", requireAuth, async (req, res) => {
   try {
     const userId = req.dbUser.id;
     const today = typeof req.query.date === "string" ? req.query.date : (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
-    const [routine] = await db.select().from(routines).where(and2(eq4(routines.userId, userId), eq4(routines.isActive, true))).orderBy(desc(routines.createdAt)).limit(1);
+    const [routine] = await db.select().from(routines).where(and3(eq5(routines.userId, userId), eq5(routines.isActive, true))).orderBy(desc(routines.createdAt)).limit(1);
     if (!routine) {
       return res.json({
         routine: null,
@@ -6777,14 +8186,14 @@ app.get("/api/routines/active", requireAuth, async (req, res) => {
         hasImages: assessments.hasImages,
         redFlagsDetected: assessments.redFlagsDetected,
         createdAt: assessments.createdAt
-      }).from(assessments).where(eq4(assessments.id, routine.assessmentId)).limit(1);
+      }).from(assessments).where(eq5(assessments.id, routine.assessmentId)).limit(1);
       linkedAssessment = foundAss || null;
     }
     const steps = await db.select({
       step: routineSteps,
       product: products
-    }).from(routineSteps).innerJoin(products, eq4(routineSteps.productId, products.id)).where(eq4(routineSteps.routineId, routine.id)).orderBy(routineSteps.period, routineSteps.stepOrder);
-    const logs = await db.select().from(routineLogs).where(eq4(routineLogs.userId, userId)).orderBy(desc(routineLogs.createdAt));
+    }).from(routineSteps).innerJoin(products, eq5(routineSteps.productId, products.id)).where(eq5(routineSteps.routineId, routine.id)).orderBy(routineSteps.period, routineSteps.stepOrder);
+    const logs = await db.select().from(routineLogs).where(eq5(routineLogs.userId, userId)).orderBy(desc(routineLogs.createdAt));
     const todayLogs = logs.filter((l) => l.logDate === today);
     const completedTodayIds = new Set(
       todayLogs.filter((l) => l.status === "completed").map((l) => l.routineStepId)
@@ -6818,11 +8227,11 @@ app.post("/api/routines/add-product", requireAuth, async (req, res) => {
   }
   try {
     const userId = req.dbUser.id;
-    const [prod] = await db.select().from(products).where(eq4(products.id, parsed.data.productId)).limit(1);
+    const [prod] = await db.select().from(products).where(eq5(products.id, parsed.data.productId)).limit(1);
     if (!prod || prod.status !== "active") {
       return res.status(404).json({ error: "Product not found" });
     }
-    let [routine] = await db.select().from(routines).where(and2(eq4(routines.userId, userId), eq4(routines.isActive, true))).limit(1);
+    let [routine] = await db.select().from(routines).where(and3(eq5(routines.userId, userId), eq5(routines.isActive, true))).limit(1);
     if (!routine) {
       const [createdRoutine] = await db.insert(routines).values({
         userId,
@@ -6844,7 +8253,7 @@ app.post("/api/routines/add-product", requireAuth, async (req, res) => {
       }).returning();
       routine = createdRoutine;
     }
-    const existingSteps = await db.select().from(routineSteps).where(and2(eq4(routineSteps.routineId, routine.id), eq4(routineSteps.period, parsed.data.period)));
+    const existingSteps = await db.select().from(routineSteps).where(and3(eq5(routineSteps.routineId, routine.id), eq5(routineSteps.period, parsed.data.period)));
     const alreadyInPeriod = existingSteps.some((s) => s.productId === prod.id);
     if (alreadyInPeriod) {
       return res.json({ alreadyExists: true, routineId: routine.id });
@@ -6893,7 +8302,7 @@ app.patch("/api/routines/:id/pack-state", requireAuth, async (req, res) => {
     if (Object.keys(patch).length === 0) {
       return res.status(400).json({ error: "No pack state fields provided" });
     }
-    const [updated] = await db.update(routines).set(patch).where(and2(eq4(routines.id, routineId), eq4(routines.userId, req.dbUser.id))).returning();
+    const [updated] = await db.update(routines).set(patch).where(and3(eq5(routines.id, routineId), eq5(routines.userId, req.dbUser.id))).returning();
     if (!updated) return res.status(404).json({ error: "Routine not found" });
     res.json(updated);
   } catch (error) {
@@ -6911,7 +8320,7 @@ app.patch("/api/routines/steps/:stepId", requireAuth, async (req, res) => {
     return res.status(400).json({ error: "Invalid routine step update" });
   }
   try {
-    const [row] = await db.select({ step: routineSteps, routineUserId: routines.userId }).from(routineSteps).innerJoin(routines, eq4(routineSteps.routineId, routines.id)).where(eq4(routineSteps.id, stepId)).limit(1);
+    const [row] = await db.select({ step: routineSteps, routineUserId: routines.userId }).from(routineSteps).innerJoin(routines, eq5(routineSteps.routineId, routines.id)).where(eq5(routineSteps.id, stepId)).limit(1);
     if (!row || row.routineUserId !== req.dbUser.id) {
       return res.status(404).json({ error: "Routine step not found" });
     }
@@ -6921,7 +8330,7 @@ app.patch("/api/routines/steps/:stepId", requireAuth, async (req, res) => {
     if (Object.keys(patch).length === 0) {
       return res.status(400).json({ error: "No fields to update" });
     }
-    const [updated] = await db.update(routineSteps).set(patch).where(eq4(routineSteps.id, stepId)).returning();
+    const [updated] = await db.update(routineSteps).set(patch).where(eq5(routineSteps.id, stepId)).returning();
     res.json(updated);
   } catch (error) {
     console.error("Update routine step error:", error);
@@ -6934,11 +8343,11 @@ app.delete("/api/routines/steps/:stepId", requireAuth, async (req, res) => {
     return res.status(400).json({ error: "Invalid step ID" });
   }
   try {
-    const [row] = await db.select({ stepId: routineSteps.id, routineUserId: routines.userId }).from(routineSteps).innerJoin(routines, eq4(routineSteps.routineId, routines.id)).where(eq4(routineSteps.id, stepId)).limit(1);
+    const [row] = await db.select({ stepId: routineSteps.id, routineUserId: routines.userId }).from(routineSteps).innerJoin(routines, eq5(routineSteps.routineId, routines.id)).where(eq5(routineSteps.id, stepId)).limit(1);
     if (!row || row.routineUserId !== req.dbUser.id) {
       return res.status(404).json({ error: "Routine step not found" });
     }
-    await db.delete(routineSteps).where(eq4(routineSteps.id, stepId));
+    await db.delete(routineSteps).where(eq5(routineSteps.id, stepId));
     res.json({ deleted: true });
   } catch (error) {
     console.error("Delete routine step error:", error);
@@ -6959,10 +8368,10 @@ app.post("/api/routines/logs", requireAuth, async (req, res) => {
   try {
     const userId = req.dbUser.id;
     await db.delete(routineLogs).where(
-      and2(
-        eq4(routineLogs.userId, userId),
-        eq4(routineLogs.routineStepId, parsed.data.routineStepId),
-        eq4(routineLogs.logDate, parsed.data.logDate)
+      and3(
+        eq5(routineLogs.userId, userId),
+        eq5(routineLogs.routineStepId, parsed.data.routineStepId),
+        eq5(routineLogs.logDate, parsed.data.logDate)
       )
     );
     const [created] = await db.insert(routineLogs).values({
@@ -6980,7 +8389,7 @@ app.post("/api/routines/logs", requireAuth, async (req, res) => {
 });
 app.get("/api/reminders", requireAuth, async (req, res) => {
   try {
-    const rows = await db.select().from(reminders).where(eq4(reminders.userId, req.dbUser.id));
+    const rows = await db.select().from(reminders).where(eq5(reminders.userId, req.dbUser.id));
     res.json(rows);
   } catch (error) {
     console.error("Failed to load reminders:", error);
@@ -7019,7 +8428,7 @@ app.patch("/api/reminders/:id", requireAuth, async (req, res) => {
     return res.status(400).json({ error: "Invalid reminder update" });
   }
   try {
-    const [updated] = await db.update(reminders).set(parsed.data).where(and2(eq4(reminders.id, id), eq4(reminders.userId, req.dbUser.id))).returning();
+    const [updated] = await db.update(reminders).set(parsed.data).where(and3(eq5(reminders.id, id), eq5(reminders.userId, req.dbUser.id))).returning();
     if (!updated) return res.status(404).json({ error: "Reminder not found" });
     res.json(updated);
   } catch (error) {
@@ -7031,7 +8440,7 @@ app.delete("/api/reminders/:id", requireAuth, async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id)) return res.status(400).json({ error: "Invalid reminder id" });
   try {
-    await db.delete(reminders).where(and2(eq4(reminders.id, id), eq4(reminders.userId, req.dbUser.id)));
+    await db.delete(reminders).where(and3(eq5(reminders.id, id), eq5(reminders.userId, req.dbUser.id)));
     res.json({ deleted: true });
   } catch (error) {
     console.error("Failed to delete reminder:", error);
@@ -7040,7 +8449,7 @@ app.delete("/api/reminders/:id", requireAuth, async (req, res) => {
 });
 app.get("/api/journey", requireAuth, async (req, res) => {
   try {
-    const rows = await db.select().from(skinJourneyEntries).where(eq4(skinJourneyEntries.userId, req.dbUser.id)).orderBy(desc(skinJourneyEntries.createdAt));
+    const rows = await db.select().from(skinJourneyEntries).where(eq5(skinJourneyEntries.userId, req.dbUser.id)).orderBy(desc(skinJourneyEntries.createdAt));
     res.json(rows);
   } catch (error) {
     console.error("Failed to load skin journey:", error);
@@ -7096,7 +8505,7 @@ async function getTrackingStatusPayload(userId, notificationsEnabled = true) {
     titleEn: routines.titleEn,
     titleFa: routines.titleFa,
     createdAt: routines.createdAt
-  }).from(routines).where(and2(eq4(routines.userId, userId), eq4(routines.isActive, true))).orderBy(desc(routines.createdAt)).limit(1);
+  }).from(routines).where(and3(eq5(routines.userId, userId), eq5(routines.isActive, true))).orderBy(desc(routines.createdAt)).limit(1);
   const checkins = await db.select({
     id: skinProgressCheckins.id,
     sequenceNumber: skinProgressCheckins.sequenceNumber,
@@ -7116,8 +8525,8 @@ async function getTrackingStatusPayload(userId, notificationsEnabled = true) {
     routineSnapshot: skinProgressCheckins.routineSnapshot,
     source: skinProgressCheckins.source,
     createdAt: skinProgressCheckins.createdAt
-  }).from(skinProgressCheckins).where(eq4(skinProgressCheckins.userId, userId)).orderBy(asc(skinProgressCheckins.createdAt), asc(skinProgressCheckins.id));
-  const [stateRow] = await db.select().from(skinTrackingStates).where(eq4(skinTrackingStates.userId, userId)).limit(1);
+  }).from(skinProgressCheckins).where(eq5(skinProgressCheckins.userId, userId)).orderBy(asc2(skinProgressCheckins.createdAt), asc2(skinProgressCheckins.id));
+  const [stateRow] = await db.select().from(skinTrackingStates).where(eq5(skinTrackingStates.userId, userId)).limit(1);
   const firstCheckin = checkins[0] || null;
   const latestCheckin = checkins.length > 0 ? checkins[checkins.length - 1] : null;
   const schedule = computeWeeklyTrackingState({
@@ -7236,13 +8645,13 @@ app.post("/api/skin-tracking/checkin", requireAuth, aiRateLimit, async (req, res
     if (!validateDecodedImageSignature(imgBuffer, parsed.data.mimeType)) {
       return res.status(400).json({ error: "\u0641\u0631\u0645\u062A \u06CC\u0627 \u062D\u062C\u0645 \u062A\u0635\u0648\u06CC\u0631 \u0645\u0639\u062A\u0628\u0631 \u0646\u06CC\u0633\u062A (\u062D\u062F\u0627\u06A9\u062B\u0631 \u06F8 \u0645\u06AF\u0627\u0628\u0627\u06CC\u062A JPEG/PNG/WebP)." });
     }
-    const [existingState] = await db.select().from(skinTrackingStates).where(eq4(skinTrackingStates.userId, userId)).limit(1);
+    const [existingState] = await db.select().from(skinTrackingStates).where(eq5(skinTrackingStates.userId, userId)).limit(1);
     const hasConsent = Boolean(existingState?.privacyConsentAccepted || parsed.data.consentAccepted);
     if (!hasConsent) {
       return res.status(400).json({ error: "\u0627\u0628\u062A\u062F\u0627 \u0644\u0627\u0632\u0645 \u0627\u0633\u062A \u0631\u0636\u0627\u06CC\u062A\u200C\u0646\u0627\u0645\u0647 \u062D\u0631\u06CC\u0645 \u062E\u0635\u0648\u0635\u06CC \u0630\u062E\u06CC\u0631\u0647 \u0627\u0645\u0646 \u0639\u06A9\u0633 \u0631\u0627 \u062A\u0627\u06CC\u06CC\u062F \u06A9\u0646\u06CC\u062F." });
     }
     const ctx = await buildFullUserBeautyContext(userId);
-    const existingCheckins = await db.select().from(skinProgressCheckins).where(eq4(skinProgressCheckins.userId, userId)).orderBy(asc(skinProgressCheckins.createdAt), asc(skinProgressCheckins.id));
+    const existingCheckins = await db.select().from(skinProgressCheckins).where(eq5(skinProgressCheckins.userId, userId)).orderBy(asc2(skinProgressCheckins.createdAt), asc2(skinProgressCheckins.id));
     const firstCheckin = existingCheckins[0] || null;
     const prevCheckin = existingCheckins.length > 0 ? existingCheckins[existingCheckins.length - 1] : null;
     const isBaseline = existingCheckins.length === 0;
@@ -7431,7 +8840,7 @@ app.get("/api/skin-tracking/:id/photo", requireAuth, async (req, res) => {
     return res.status(400).json({ error: "Invalid photo id" });
   }
   try {
-    const [row] = await db.select().from(skinProgressCheckins).where(eq4(skinProgressCheckins.id, id)).limit(1);
+    const [row] = await db.select().from(skinProgressCheckins).where(eq5(skinProgressCheckins.id, id)).limit(1);
     if (!row) {
       return res.status(404).json({ error: "Tracking photo not found" });
     }
@@ -7454,11 +8863,11 @@ app.delete("/api/skin-tracking/:id", requireAuth, async (req, res) => {
     return res.status(400).json({ error: "Invalid tracking check-in id" });
   }
   try {
-    const [row] = await db.select().from(skinProgressCheckins).where(and2(eq4(skinProgressCheckins.id, id), eq4(skinProgressCheckins.userId, req.dbUser.id))).limit(1);
+    const [row] = await db.select().from(skinProgressCheckins).where(and3(eq5(skinProgressCheckins.id, id), eq5(skinProgressCheckins.userId, req.dbUser.id))).limit(1);
     if (!row) {
       return res.status(404).json({ error: "Check-in not found" });
     }
-    await db.delete(skinProgressCheckins).where(and2(eq4(skinProgressCheckins.id, id), eq4(skinProgressCheckins.userId, req.dbUser.id)));
+    await db.delete(skinProgressCheckins).where(and3(eq5(skinProgressCheckins.id, id), eq5(skinProgressCheckins.userId, req.dbUser.id)));
     await deleteEncryptedTrackingPhoto(row.encryptedImagePath);
     await db.insert(auditLogs).values({
       userId: req.dbUser.id,
@@ -7474,7 +8883,7 @@ app.delete("/api/skin-tracking/:id", requireAuth, async (req, res) => {
 });
 app.get("/api/wishlist", requireAuth, async (req, res) => {
   try {
-    const rows = await db.select().from(wishlists).where(eq4(wishlists.userId, req.dbUser.id));
+    const rows = await db.select().from(wishlists).where(eq5(wishlists.userId, req.dbUser.id));
     res.json(rows.map((r) => r.productId));
   } catch (error) {
     console.error("Wishlist fetch error:", error);
@@ -7486,9 +8895,9 @@ app.post("/api/wishlist/:productId", requireAuth, async (req, res) => {
   if (!Number.isInteger(productId)) return res.status(400).json({ error: "Invalid product ID" });
   try {
     const userId = req.dbUser.id;
-    const existing = await db.select().from(wishlists).where(and2(eq4(wishlists.userId, userId), eq4(wishlists.productId, productId)));
+    const existing = await db.select().from(wishlists).where(and3(eq5(wishlists.userId, userId), eq5(wishlists.productId, productId)));
     if (existing.length > 0) {
-      await db.delete(wishlists).where(and2(eq4(wishlists.userId, userId), eq4(wishlists.productId, productId)));
+      await db.delete(wishlists).where(and3(eq5(wishlists.userId, userId), eq5(wishlists.productId, productId)));
       return res.json({ wished: false });
     }
     await db.insert(wishlists).values({ userId, productId });
@@ -7500,7 +8909,7 @@ app.post("/api/wishlist/:productId", requireAuth, async (req, res) => {
 });
 app.get("/api/cart", requireAuth, async (req, res) => {
   try {
-    const rows = await db.select({ item: cartItems, product: products }).from(cartItems).innerJoin(products, eq4(cartItems.productId, products.id)).where(eq4(cartItems.userId, req.dbUser.id));
+    const rows = await db.select({ item: cartItems, product: products }).from(cartItems).innerJoin(products, eq5(cartItems.productId, products.id)).where(eq5(cartItems.userId, req.dbUser.id));
     res.json(
       rows.map((r) => {
         const vp = resolveVariantPricing(r.product, r.item.variantLabel);
@@ -7541,15 +8950,15 @@ app.post("/api/cart", requireAuth, async (req, res) => {
   if (!parsed.success) return res.status(400).json({ error: "Invalid cart item" });
   try {
     const userId = req.dbUser.id;
-    const [prod] = await db.select().from(products).where(eq4(products.id, parsed.data.productId)).limit(1);
-    if (!prod || !prod.isAvailable || prod.stock <= 0 || prod.status !== "active") {
-      return res.status(400).json({ error: "Product is currently unavailable" });
+    const [prod] = await db.select().from(products).where(eq5(products.id, parsed.data.productId)).limit(1);
+    if (!prod || !prod.isAvailable || prod.status !== "active" || prod.disablePurchaseOutOfStock && prod.stock <= 0) {
+      return res.status(400).json({ error: "\u0627\u06CC\u0646 \u0645\u062D\u0635\u0648\u0644 \u062F\u0631 \u062D\u0627\u0644 \u062D\u0627\u0636\u0631 \u0646\u0627\u0645\u0648\u062C\u0648\u062F \u0627\u0633\u062A." });
     }
     const existing = await db.select().from(cartItems).where(
-      and2(
-        eq4(cartItems.userId, userId),
-        eq4(cartItems.productId, parsed.data.productId),
-        eq4(cartItems.variantLabel, parsed.data.variantLabel)
+      and3(
+        eq5(cartItems.userId, userId),
+        eq5(cartItems.productId, parsed.data.productId),
+        eq5(cartItems.variantLabel, parsed.data.variantLabel)
       )
     ).limit(1);
     const requestedQty = existing.length > 0 ? existing[0].quantity + parsed.data.quantity : parsed.data.quantity;
@@ -7559,7 +8968,7 @@ app.post("/api/cart", requireAuth, async (req, res) => {
       });
     }
     if (existing.length > 0) {
-      const [updated] = await db.update(cartItems).set({ quantity: Math.min(20, requestedQty) }).where(eq4(cartItems.id, existing[0].id)).returning();
+      const [updated] = await db.update(cartItems).set({ quantity: Math.min(20, requestedQty) }).where(eq5(cartItems.id, existing[0].id)).returning();
       return res.json(updated);
     }
     const [created] = await db.insert(cartItems).values({ userId, ...parsed.data }).returning();
@@ -7578,23 +8987,23 @@ app.post("/api/cart/decrement", requireAuth, async (req, res) => {
   try {
     const userId = req.dbUser.id;
     let [existing] = parsed.data.variantLabel ? await db.select().from(cartItems).where(
-      and2(
-        eq4(cartItems.userId, userId),
-        eq4(cartItems.productId, parsed.data.productId),
-        eq4(cartItems.variantLabel, parsed.data.variantLabel)
+      and3(
+        eq5(cartItems.userId, userId),
+        eq5(cartItems.productId, parsed.data.productId),
+        eq5(cartItems.variantLabel, parsed.data.variantLabel)
       )
     ).limit(1) : [];
     if (!existing) {
-      [existing] = await db.select().from(cartItems).where(and2(eq4(cartItems.userId, userId), eq4(cartItems.productId, parsed.data.productId))).limit(1);
+      [existing] = await db.select().from(cartItems).where(and3(eq5(cartItems.userId, userId), eq5(cartItems.productId, parsed.data.productId))).limit(1);
     }
     if (!existing) {
       return res.json({ deleted: false, quantity: 0 });
     }
     if (existing.quantity <= 1) {
-      await db.delete(cartItems).where(and2(eq4(cartItems.id, existing.id), eq4(cartItems.userId, userId)));
+      await db.delete(cartItems).where(and3(eq5(cartItems.id, existing.id), eq5(cartItems.userId, userId)));
       return res.json({ deleted: true, quantity: 0 });
     }
-    const [updated] = await db.update(cartItems).set({ quantity: existing.quantity - 1 }).where(and2(eq4(cartItems.id, existing.id), eq4(cartItems.userId, userId))).returning();
+    const [updated] = await db.update(cartItems).set({ quantity: existing.quantity - 1 }).where(and3(eq5(cartItems.id, existing.id), eq5(cartItems.userId, userId))).returning();
     res.json(updated);
   } catch (error) {
     console.error("Cart decrement error:", error);
@@ -7609,11 +9018,11 @@ app.post("/api/cart/add-routine", requireAuth, async (req, res) => {
   const selectedFilter = parsedBody.success && parsedBody.data?.productIds !== void 0 ? new Set(parsedBody.data.productIds) : null;
   try {
     const userId = req.dbUser.id;
-    const [routine] = await db.select().from(routines).where(and2(eq4(routines.userId, userId), eq4(routines.isActive, true))).orderBy(desc(routines.createdAt)).limit(1);
+    const [routine] = await db.select().from(routines).where(and3(eq5(routines.userId, userId), eq5(routines.isActive, true))).orderBy(desc(routines.createdAt)).limit(1);
     if (!routine) {
       return res.status(404).json({ error: "No active routine found" });
     }
-    const stepProducts = await db.select({ product: products }).from(routineSteps).innerJoin(products, eq4(routineSteps.productId, products.id)).where(eq4(routineSteps.routineId, routine.id));
+    const stepProducts = await db.select({ product: products }).from(routineSteps).innerJoin(products, eq5(routineSteps.productId, products.id)).where(eq5(routineSteps.routineId, routine.id));
     const uniqueProds = Array.from(new Map(stepProducts.map((s) => [s.product.id, s.product])).values()).filter((p) => selectedFilter ? selectedFilter.has(p.id) : true);
     const added = [];
     const unavailable = [];
@@ -7623,7 +9032,7 @@ app.post("/api/cart/add-routine", requireAuth, async (req, res) => {
         continue;
       }
       const variantLabel = prod.variants[0]?.label || "Standard";
-      const existing = await db.select().from(cartItems).where(and2(eq4(cartItems.userId, userId), eq4(cartItems.productId, prod.id))).limit(1);
+      const existing = await db.select().from(cartItems).where(and3(eq5(cartItems.userId, userId), eq5(cartItems.productId, prod.id))).limit(1);
       if (existing.length === 0) {
         await db.insert(cartItems).values({
           userId,
@@ -7647,14 +9056,14 @@ app.patch("/api/cart/:id", requireAuth, async (req, res) => {
     return res.status(400).json({ error: "Invalid cart quantity" });
   }
   try {
-    const [existingRow] = await db.select({ item: cartItems, product: products }).from(cartItems).innerJoin(products, eq4(cartItems.productId, products.id)).where(and2(eq4(cartItems.id, id), eq4(cartItems.userId, req.dbUser.id))).limit(1);
+    const [existingRow] = await db.select({ item: cartItems, product: products }).from(cartItems).innerJoin(products, eq5(cartItems.productId, products.id)).where(and3(eq5(cartItems.id, id), eq5(cartItems.userId, req.dbUser.id))).limit(1);
     if (!existingRow) return res.status(404).json({ error: "Cart item not found" });
     if (!existingRow.product.isAvailable || existingRow.product.stock < qty) {
       return res.status(400).json({
         error: `\u062D\u062F\u0627\u06A9\u062B\u0631 \u0645\u0648\u062C\u0648\u062F\u06CC \u0641\u0639\u0644\u06CC ${existingRow.product.nameFa || existingRow.product.nameEn} \u0628\u0631\u0627\u0628\u0631 ${existingRow.product.stock} \u0639\u062F\u062F \u0627\u0633\u062A`
       });
     }
-    const [updated] = await db.update(cartItems).set({ quantity: qty }).where(and2(eq4(cartItems.id, id), eq4(cartItems.userId, req.dbUser.id))).returning();
+    const [updated] = await db.update(cartItems).set({ quantity: qty }).where(and3(eq5(cartItems.id, id), eq5(cartItems.userId, req.dbUser.id))).returning();
     res.json(updated);
   } catch (error) {
     console.error("Cart update error:", error);
@@ -7665,7 +9074,7 @@ app.delete("/api/cart/:id", requireAuth, async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id)) return res.status(400).json({ error: "Invalid cart item id" });
   try {
-    await db.delete(cartItems).where(and2(eq4(cartItems.id, id), eq4(cartItems.userId, req.dbUser.id)));
+    await db.delete(cartItems).where(and3(eq5(cartItems.id, id), eq5(cartItems.userId, req.dbUser.id)));
     res.json({ deleted: true });
   } catch (error) {
     console.error("Cart delete error:", error);
@@ -7809,6 +9218,9 @@ async function verifyZarinpalGateway(authority, amountIrr) {
   if (!isSandbox && !merchantId) {
     throw new Error("ZARINPAL_MERCHANT_ID \u0628\u0631\u0627\u06CC \u062A\u0627\u06CC\u06CC\u062F \u067E\u0631\u062F\u0627\u062E\u062A \u0648\u0627\u0642\u0639\u06CC \u062A\u0646\u0638\u06CC\u0645 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A.");
   }
+  if (!isSandbox && authority.startsWith("ZPS-")) {
+    throw new Error("\u06A9\u062F \u062A\u0631\u0627\u06A9\u0646\u0634 \u0622\u0632\u0645\u0627\u06CC\u0634\u06CC \u062F\u0631 \u062D\u0627\u0644\u062A \u067E\u0631\u062F\u0627\u062E\u062A \u0648\u0627\u0642\u0639\u06CC \u0645\u0639\u062A\u0628\u0631 \u0646\u06CC\u0633\u062A.");
+  }
   if (merchantId && !authority.startsWith("ZPS-")) {
     const apiBase = isSandbox ? "https://sandbox.zarinpal.com" : "https://payment.zarinpal.com";
     const resp = await fetch(`${apiBase}/pg/v4/payment/verify.json`, {
@@ -7831,7 +9243,7 @@ async function verifyZarinpalGateway(authority, amountIrr) {
 async function finalizeZarinpalTransaction(params) {
   const { authority, status, kind, expectedUserId } = params;
   if (kind === "wallet") {
-    const whereClause2 = expectedUserId ? and2(eq4(walletTransactions.authority, authority), eq4(walletTransactions.userId, expectedUserId)) : eq4(walletTransactions.authority, authority);
+    const whereClause2 = expectedUserId ? and3(eq5(walletTransactions.authority, authority), eq5(walletTransactions.userId, expectedUserId)) : eq5(walletTransactions.authority, authority);
     const [tx] = await db.select().from(walletTransactions).where(whereClause2).limit(1);
     if (!tx) return { found: false, verified: false, kind: "wallet" };
     if (tx.status === "paid") {
@@ -7844,22 +9256,25 @@ async function finalizeZarinpalTransaction(params) {
       };
     }
     if (status !== "OK") {
-      await db.update(walletTransactions).set({ status: "failed" }).where(and2(eq4(walletTransactions.id, tx.id), ne(walletTransactions.status, "paid")));
+      await db.update(walletTransactions).set({ status: "failed" }).where(and3(eq5(walletTransactions.id, tx.id), ne(walletTransactions.status, "paid")));
       return { found: true, verified: false, kind: "wallet", amountIrr: tx.amountIrr };
+    }
+    if (!Number.isFinite(tx.amountIrr) || tx.amountIrr <= 0) {
+      return { found: true, verified: false, kind: "wallet", amountIrr: 0 };
     }
     const refId2 = await verifyZarinpalGateway(authority, tx.amountIrr);
     await db.transaction(async (trx) => {
-      const [claimed] = await trx.update(walletTransactions).set({ status: "paid", refId: refId2 }).where(and2(eq4(walletTransactions.id, tx.id), ne(walletTransactions.status, "paid"))).returning({ id: walletTransactions.id });
+      const [claimed] = await trx.update(walletTransactions).set({ status: "paid", refId: refId2 }).where(and3(eq5(walletTransactions.id, tx.id), ne(walletTransactions.status, "paid"))).returning({ id: walletTransactions.id });
       if (claimed) {
         await trx.update(users).set({
           walletBalanceIrr: sql`${users.walletBalanceIrr} + ${tx.amountIrr}`,
           walletBalanceUsd: sql`${users.walletBalanceUsd} + ${tx.amountUsd}`
-        }).where(eq4(users.id, tx.userId));
+        }).where(eq5(users.id, tx.userId));
       }
     });
     return { found: true, verified: true, refId: refId2, kind: "wallet", amountIrr: tx.amountIrr };
   }
-  const whereClause = expectedUserId ? and2(eq4(orders.zarinpalAuthority, authority), eq4(orders.userId, expectedUserId)) : eq4(orders.zarinpalAuthority, authority);
+  const whereClause = expectedUserId ? and3(eq5(orders.zarinpalAuthority, authority), eq5(orders.userId, expectedUserId)) : eq5(orders.zarinpalAuthority, authority);
   const [order] = await db.select().from(orders).where(whereClause).limit(1);
   if (!order) return { found: false, verified: false, kind: "order" };
   if (order.paymentStatus === "paid") {
@@ -7873,7 +9288,7 @@ async function finalizeZarinpalTransaction(params) {
     };
   }
   if (status !== "OK") {
-    await db.update(orders).set({ paymentStatus: "failed", status: "awaiting_payment" }).where(and2(eq4(orders.id, order.id), ne(orders.paymentStatus, "paid")));
+    await db.update(orders).set({ paymentStatus: "failed", status: "awaiting_payment" }).where(and3(eq5(orders.id, order.id), ne(orders.paymentStatus, "paid")));
     return {
       found: true,
       verified: false,
@@ -7899,17 +9314,22 @@ async function finalizeZarinpalTransaction(params) {
       zarinpalRefId: refId,
       status: "confirmed",
       shippingDetails: confirmedShippingDetails
-    }).where(and2(eq4(orders.id, order.id), ne(orders.paymentStatus, "paid"))).returning({ id: orders.id });
+    }).where(and3(eq5(orders.id, order.id), ne(orders.paymentStatus, "paid"))).returning({ id: orders.id });
     if (!claimed) {
       return { alreadyProcessed: true };
     }
     const decremented = [];
     let stockShortage = false;
     for (const item of order.items) {
+      const [prodRow] = await trx.select().from(products).where(eq5(products.id, item.productId)).limit(1);
+      if (!prodRow) {
+        stockShortage = true;
+        break;
+      }
       const [updatedProd] = await trx.update(products).set({
         stock: sql`${products.stock} - ${item.quantity}`,
         isAvailable: sql`(${products.stock} - ${item.quantity}) > 0`
-      }).where(and2(eq4(products.id, item.productId), gte(products.stock, item.quantity))).returning({
+      }).where(and3(eq5(products.id, item.productId), gte(products.stock, item.quantity))).returning({
         id: products.id,
         stock: products.stock,
         variants: products.variants
@@ -7919,12 +9339,23 @@ async function finalizeZarinpalTransaction(params) {
         break;
       }
       const nextVariants = updatedProd.variants.length > 0 ? updatedProd.variants.map((v, i) => i === 0 ? { ...v, stock: updatedProd.stock } : v) : updatedProd.variants;
-      await trx.update(products).set({ variants: nextVariants }).where(eq4(products.id, updatedProd.id));
+      await trx.update(products).set({ variants: nextVariants }).where(eq5(products.id, updatedProd.id));
       decremented.push({
         productId: item.productId,
         quantity: item.quantity,
         prevStock: updatedProd.stock + item.quantity,
-        prevVariants: updatedProd.variants
+        prevVariants: prodRow.variants,
+        productRow: prodRow
+      });
+      await trx.insert(inventoryMovements).values({
+        productId: item.productId,
+        orderId: order.id,
+        movementType: "sale_decrement",
+        delta: -item.quantity,
+        stockBefore: updatedProd.stock + item.quantity,
+        stockAfter: updatedProd.stock,
+        reason: `\u06A9\u0633\u0631 \u0645\u0648\u062C\u0648\u062F\u06CC \u067E\u0633 \u0627\u0632 \u062A\u0627\u06CC\u06CC\u062F \u067E\u0631\u062F\u0627\u062E\u062A \u0633\u0641\u0627\u0631\u0634 ${order.orderNumber}`,
+        actorUserId: order.userId
       });
     }
     if (stockShortage) {
@@ -7933,15 +9364,34 @@ async function finalizeZarinpalTransaction(params) {
           stock: rev.prevStock,
           isAvailable: rev.prevStock > 0,
           variants: rev.prevVariants
-        }).where(eq4(products.id, rev.productId));
+        }).where(eq5(products.id, rev.productId));
+        await trx.insert(inventoryMovements).values({
+          productId: rev.productId,
+          orderId: order.id,
+          movementType: "cancel_restore",
+          delta: rev.quantity,
+          stockBefore: rev.prevStock - rev.quantity,
+          stockAfter: rev.prevStock,
+          reason: `\u0628\u0627\u0632\u06AF\u0634\u062A \u0645\u0648\u062C\u0648\u062F\u06CC \u0628\u0647\u200C\u062F\u0644\u06CC\u0644 \u0627\u062A\u0645\u0627\u0645 \u0645\u0648\u062C\u0648\u062F\u06CC \u0647\u0645\u0632\u0645\u0627\u0646 \u062F\u0631 \u0633\u0641\u0627\u0631\u0634 ${order.orderNumber}`,
+          actorUserId: order.userId
+        });
       }
       const refundIrr = Math.max(0, order.totalIrr || order.totalUsd * TOMAN_PER_USD_CENT);
       const refundUsd = Math.max(0, order.totalUsd || Math.round(refundIrr / TOMAN_PER_USD_CENT));
-      await trx.update(orders).set({ paymentStatus: "failed", status: "cancelled", zarinpalRefId: refId }).where(eq4(orders.id, order.id));
+      await trx.update(orders).set({ paymentStatus: "failed", status: "cancelled", zarinpalRefId: refId, stockRestored: true }).where(eq5(orders.id, order.id));
+      await trx.insert(orderStatusHistory).values({
+        orderId: order.id,
+        fromStatus: order.status,
+        toStatus: "cancelled",
+        changedByUserId: order.userId,
+        actorRole: "system",
+        note: "\u0627\u062A\u0645\u0627\u0645 \u0645\u0648\u062C\u0648\u062F\u06CC \u0647\u0645\u200C\u0632\u0645\u0627\u0646 \u067E\u0633 \u0627\u0632 \u067E\u0631\u062F\u0627\u062E\u062A\u061B \u0645\u0628\u0644\u063A \u0628\u0647 \u06A9\u06CC\u0641 \u067E\u0648\u0644 \u0645\u0634\u062A\u0631\u06CC \u0628\u0631\u06AF\u0634\u062A \u062F\u0627\u062F\u0647 \u0634\u062F.",
+        smsTriggered: false
+      });
       await trx.update(users).set({
         walletBalanceIrr: sql`${users.walletBalanceIrr} + ${refundIrr}`,
         walletBalanceUsd: sql`${users.walletBalanceUsd} + ${refundUsd}`
-      }).where(eq4(users.id, order.userId));
+      }).where(eq5(users.id, order.userId));
       await trx.insert(walletTransactions).values({
         userId: order.userId,
         type: "topup",
@@ -7960,10 +9410,44 @@ async function finalizeZarinpalTransaction(params) {
       });
       return { alreadyProcessed: false, stockShortage: true };
     }
-    if (order.promoCode) {
-      await trx.update(promoCodes).set({ usedCount: sql`${promoCodes.usedCount} + 1` }).where(eq4(promoCodes.code, order.promoCode.toUpperCase()));
+    const totalSubtotal = Math.max(1, order.subtotalIrr || 0);
+    for (const dec of decremented) {
+      const matchedItem = order.items.find((it) => it.productId === dec.productId);
+      const unitSaleIrr = matchedItem?.unitPriceIrr || dec.productRow.priceIrr || 0;
+      const lineGrossIrr = unitSaleIrr * dec.quantity;
+      const lineDiscountIrr = order.discountIrr > 0 ? Math.round(lineGrossIrr / totalSubtotal * order.discountIrr) : 0;
+      const unitDiscountIrr = dec.quantity > 0 ? Math.round(lineDiscountIrr / dec.quantity) : 0;
+      const lineRevenueIrr = Math.max(0, lineGrossIrr - lineDiscountIrr);
+      const unitCostIrr = Math.max(0, dec.productRow.purchaseCostIrr || 0);
+      const lineCostIrr = unitCostIrr * dec.quantity;
+      await trx.insert(orderFinancialSnapshots).values({
+        orderId: order.id,
+        productId: dec.productId,
+        productNameFa: matchedItem?.nameFa || dec.productRow.nameFa,
+        productNameEn: matchedItem?.nameEn || dec.productRow.nameEn,
+        category: dec.productRow.category,
+        quantity: dec.quantity,
+        unitCostIrr,
+        unitSaleIrr,
+        unitDiscountIrr,
+        lineRevenueIrr,
+        lineCostIrr,
+        lineGrossProfitIrr: lineRevenueIrr - lineCostIrr
+      });
     }
-    await trx.delete(cartItems).where(eq4(cartItems.userId, order.userId));
+    await trx.insert(orderStatusHistory).values({
+      orderId: order.id,
+      fromStatus: order.status,
+      toStatus: "confirmed",
+      changedByUserId: order.userId,
+      actorRole: "system",
+      note: `\u067E\u0631\u062F\u0627\u062E\u062A \u062F\u0631\u06AF\u0627\u0647 \u0632\u0631\u06CC\u0646\u200C\u067E\u0627\u0644 \u062A\u0627\u06CC\u06CC\u062F \u0634\u062F (\u06A9\u062F \u067E\u06CC\u06AF\u06CC\u0631\u06CC: ${refId})`,
+      smsTriggered: true
+    });
+    if (order.promoCode) {
+      await trx.update(promoCodes).set({ usedCount: sql`${promoCodes.usedCount} + 1` }).where(eq5(promoCodes.code, order.promoCode.toUpperCase()));
+    }
+    await trx.delete(cartItems).where(eq5(cartItems.userId, order.userId));
     return { alreadyProcessed: false, stockShortage: false };
   });
   if (!txOutcome.alreadyProcessed && txOutcome.stockShortage) {
@@ -7974,7 +9458,34 @@ async function finalizeZarinpalTransaction(params) {
     invalidateProductEngagementCache();
   }
   if (newlyConfirmed) {
-    void sendKavenegarOrderConfirmedSms(order.shippingDetails?.phone, order.orderNumber, refId);
+    const opSettings = await getOrInitStoreSettings();
+    void enqueueCustomerOrderSms({
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      phone: order.shippingDetails?.phone,
+      eventType: "order_confirmed",
+      refId,
+      dedupeSuffix: "zarinpal"
+    });
+    void enqueueAdminNewOrderSms({
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      createdAt: order.createdAt,
+      customerName: order.shippingDetails?.fullName || "",
+      customerPhone: order.shippingDetails?.phone || "",
+      province: order.province || order.shippingDetails?.province || "",
+      city: order.shippingDetails?.city || "",
+      address: order.shippingDetails?.address || "",
+      postalCode: order.shippingDetails?.postalCode || "",
+      items: order.items,
+      subtotalIrr: order.subtotalIrr,
+      shippingFeeIrr: order.shippingFeeIrr,
+      discountIrr: order.discountIrr,
+      totalIrr: order.totalIrr,
+      paymentMethod: "zarinpal",
+      adminPhone: opSettings.adminSmsPhone,
+      enabled: opSettings.adminSmsEnabled
+    });
   }
   return {
     found: true,
@@ -7989,8 +9500,8 @@ async function finalizeZarinpalTransaction(params) {
 app.get("/api/wallet", requireAuth, async (req, res) => {
   try {
     const userId = req.dbUser.id;
-    const [freshUser] = await db.select().from(users).where(eq4(users.id, userId)).limit(1);
-    const transactions = await db.select().from(walletTransactions).where(eq4(walletTransactions.userId, userId)).orderBy(desc(walletTransactions.createdAt)).limit(30);
+    const [freshUser] = await db.select().from(users).where(eq5(users.id, userId)).limit(1);
+    const transactions = await db.select().from(walletTransactions).where(eq5(walletTransactions.userId, userId)).orderBy(desc(walletTransactions.createdAt)).limit(30);
     res.json({
       balanceUsd: freshUser?.walletBalanceUsd ?? 0,
       balanceIrr: freshUser?.walletBalanceIrr ?? 0,
@@ -8047,7 +9558,7 @@ app.post("/api/wallet/topup", paymentRateLimit, requireAuth, async (req, res) =>
 });
 app.get("/api/orders", requireAuth, async (req, res) => {
   try {
-    const rows = await db.select().from(orders).where(eq4(orders.userId, req.dbUser.id)).orderBy(desc(orders.createdAt));
+    const rows = await db.select().from(orders).where(eq5(orders.userId, req.dbUser.id)).orderBy(desc(orders.createdAt));
     res.json(rows);
   } catch (error) {
     console.error("Orders fetch error:", error);
@@ -8059,25 +9570,27 @@ var checkoutSchema = z.object({
   paymentMethod: z.enum(["zarinpal", "wallet"]).default("zarinpal"),
   promoCode: z.string().max(30).optional(),
   saveAddress: z.boolean().optional(),
+  shippingMethod: z.string().trim().max(40).optional(),
   shippingDetails: z.object({
     fullName: z.string().min(2).max(120),
     phone: z.string().min(6).max(30).transform((v) => toEnglishDigits(v)),
     address: z.string().min(5).max(300),
+    province: z.string().max(80).optional().default(""),
     city: z.string().min(2).max(80),
     postalCode: z.string().min(3).max(20).transform((v) => toEnglishDigits(v))
   })
 });
 async function loadUserPromoEvaluationStats(userId, normalizedCode) {
-  const qualifyingOrderFilter = and2(
-    eq4(orders.userId, userId),
+  const qualifyingOrderFilter = and3(
+    eq5(orders.userId, userId),
     ne(orders.status, "cancelled"),
-    or(
-      eq4(orders.paymentStatus, "paid"),
+    or2(
+      eq5(orders.paymentStatus, "paid"),
       inArray(orders.status, ["confirmed", "preparing", "shipped", "delivered"])
     )
   );
   const [{ value: userCompletedOrdersCount }] = await db.select({ value: count2() }).from(orders).where(qualifyingOrderFilter);
-  const [{ value: userPromoUsedCount }] = await db.select({ value: count2() }).from(orders).where(and2(qualifyingOrderFilter, eq4(orders.promoCode, normalizedCode)));
+  const [{ value: userPromoUsedCount }] = await db.select({ value: count2() }).from(orders).where(and3(qualifyingOrderFilter, eq5(orders.promoCode, normalizedCode)));
   return {
     userCompletedOrdersCount: Number(userCompletedOrdersCount) || 0,
     userPromoUsedCount: Number(userPromoUsedCount) || 0
@@ -8092,7 +9605,7 @@ app.post("/api/orders/validate-promo", requireAuth, async (req, res) => {
     await ensureDatabaseSeeded();
     const userId = req.dbUser.id;
     const normalized = toEnglishDigits(parsed.data.code).trim().toUpperCase();
-    const [promoRow] = await db.select().from(promoCodes).where(eq4(promoCodes.code, normalized)).limit(1);
+    const [promoRow] = await db.select().from(promoCodes).where(eq5(promoCodes.code, normalized)).limit(1);
     if (!promoRow) {
       return res.status(404).json({
         valid: false,
@@ -8100,7 +9613,7 @@ app.post("/api/orders/validate-promo", requireAuth, async (req, res) => {
         error: "\u06A9\u062F \u062A\u062E\u0641\u06CC\u0641 \u0648\u0627\u0631\u062F\u0634\u062F\u0647 \u0645\u0639\u062A\u0628\u0631 \u0646\u06CC\u0633\u062A \u06CC\u0627 \u0648\u062C\u0648\u062F \u0646\u062F\u0627\u0631\u062F."
       });
     }
-    const cartRows = await db.select({ item: cartItems, product: products }).from(cartItems).innerJoin(products, eq4(cartItems.productId, products.id)).where(eq4(cartItems.userId, userId));
+    const cartRows = await db.select({ item: cartItems, product: products }).from(cartItems).innerJoin(products, eq5(cartItems.productId, products.id)).where(eq5(cartItems.userId, userId));
     const promoItems = cartRows.map((r) => {
       const variantPricing = resolveVariantPricing(r.product, r.item.variantLabel);
       const discounted = applyProductDiscount(
@@ -8146,7 +9659,7 @@ app.post("/api/orders", paymentRateLimit, requireAuth, async (req, res) => {
   try {
     await ensureDatabaseSeeded();
     const userId = req.dbUser.id;
-    const rows = await db.select({ item: cartItems, product: products }).from(cartItems).innerJoin(products, eq4(cartItems.productId, products.id)).where(eq4(cartItems.userId, userId));
+    const rows = await db.select({ item: cartItems, product: products }).from(cartItems).innerJoin(products, eq5(cartItems.productId, products.id)).where(eq5(cartItems.userId, userId));
     if (rows.length === 0) {
       return res.status(400).json({ error: "Your cart is empty" });
     }
@@ -8185,18 +9698,36 @@ app.post("/api/orders", paymentRateLimit, requireAuth, async (req, res) => {
       });
     }
     const storefront = await getOrInitStorefrontConfig();
+    const opSettings = await getOrInitStoreSettings();
+    const activeShippingRules = await getOrInitShippingRules();
     const configShippingFee = storefront.filterConfig.shippingFeeIrr ?? 0;
     const configFreeThreshold = storefront.filterConfig.freeShippingThresholdIrr ?? 0;
+    const totalWeightGrams = rows.reduce(
+      (sum, r) => sum + Math.max(50, r.product.weightGrams || 150) * r.item.quantity,
+      0
+    );
+    const shippingMethod = (parsed.data.shippingMethod || "pishtaz").trim().toLowerCase();
+    const province = (parsed.data.shippingDetails.province || "").trim();
+    const smartQuote = calculateShippingQuote({
+      rules: activeShippingRules,
+      province,
+      city: parsed.data.shippingDetails.city,
+      methodCode: shippingMethod,
+      subtotalIrr,
+      totalWeightGrams,
+      fallbackFeeIrr: configShippingFee,
+      fallbackFreeThresholdIrr: configFreeThreshold
+    });
     const rawPromoCode = parsed.data.promoCode ? toEnglishDigits(parsed.data.promoCode).trim().toUpperCase() : "";
     let appliedPromoRow = null;
     let discountUsd = 0;
     let discountIrr = 0;
-    let shippingFeeIrr = computeBaseShippingFeeIrr(subtotalIrr, configShippingFee, configFreeThreshold);
-    let freeShippingApplied = shippingFeeIrr === 0 && configShippingFee > 0;
+    let shippingFeeIrr = smartQuote.finalShippingIrr;
+    let freeShippingApplied = smartQuote.freeShippingApplied;
     let totalUsd = subtotalUsd + Math.round(shippingFeeIrr / TOMAN_PER_USD_CENT);
     let totalIrr = subtotalIrr + shippingFeeIrr;
     if (rawPromoCode) {
-      const [foundPromo] = await db.select().from(promoCodes).where(eq4(promoCodes.code, rawPromoCode)).limit(1);
+      const [foundPromo] = await db.select().from(promoCodes).where(eq5(promoCodes.code, rawPromoCode)).limit(1);
       if (!foundPromo) {
         return res.status(400).json({ error: "\u06A9\u062F \u062A\u062E\u0641\u06CC\u0641 \u0648\u0627\u0631\u062F\u0634\u062F\u0647 \u0645\u0639\u062A\u0628\u0631 \u0646\u06CC\u0633\u062A." });
       }
@@ -8204,8 +9735,8 @@ app.post("/api/orders", paymentRateLimit, requireAuth, async (req, res) => {
       const evaluation = evaluatePromoForCart({
         promo: foundPromo,
         items: promoItems,
-        shippingFeeIrr: configShippingFee,
-        freeShippingThresholdIrr: configFreeThreshold,
+        shippingFeeIrr: smartQuote.rawShippingIrr,
+        freeShippingThresholdIrr: smartQuote.freeThresholdIrr,
         userCompletedOrdersCount: stats.userCompletedOrdersCount,
         userPromoUsedCount: stats.userPromoUsedCount,
         tomanPerUsdCent: TOMAN_PER_USD_CENT
@@ -8221,9 +9752,13 @@ app.post("/api/orders", paymentRateLimit, requireAuth, async (req, res) => {
       totalUsd = evaluation.totalUsd;
       totalIrr = evaluation.totalIrr;
     }
-    const orderNumber = `BT-${Date.now().toString().slice(-6)}`;
+    const actualShippingCostIrr = Math.max(0, opSettings.defaultActualShippingShareIrr || smartQuote.rawShippingIrr);
+    const packagingCostIrr = Math.max(0, opSettings.defaultPackagingCostIrr || 0);
+    totalUsd = Math.max(0, Math.round(totalUsd));
+    totalIrr = Math.max(0, Math.round(totalIrr));
+    const orderNumber = `BT-${Date.now().toString(36).toUpperCase()}-${crypto3.randomBytes(2).toString("hex").toUpperCase()}`;
     if (parsed.data.saveAddress) {
-      const existingAddrs = await db.select({ id: savedAddresses.id }).from(savedAddresses).where(eq4(savedAddresses.userId, userId));
+      const existingAddrs = await db.select({ id: savedAddresses.id }).from(savedAddresses).where(eq5(savedAddresses.userId, userId));
       await db.insert(savedAddresses).values({
         userId,
         label: parsed.data.shippingDetails.city,
@@ -8233,13 +9768,22 @@ app.post("/api/orders", paymentRateLimit, requireAuth, async (req, res) => {
     }
     if (parsed.data.paymentMethod === "wallet") {
       const paidResult = await db.transaction(async (tx) => {
+        if (totalIrr > 0) {
+          const [debitedUser] = await tx.update(users).set({
+            walletBalanceIrr: sql`${users.walletBalanceIrr} - ${totalIrr}`,
+            walletBalanceUsd: sql`GREATEST(0, ${users.walletBalanceUsd} - ${totalUsd})`
+          }).where(and3(eq5(users.id, userId), gte(users.walletBalanceIrr, totalIrr))).returning();
+          if (!debitedUser) {
+            return { error: "INSUFFICIENT_WALLET" };
+          }
+        }
         if (appliedPromoRow) {
           const [claimedPromo] = await tx.update(promoCodes).set({ usedCount: sql`${promoCodes.usedCount} + 1` }).where(
-            and2(
-              eq4(promoCodes.id, appliedPromoRow.id),
-              or(
-                isNull(promoCodes.usageLimit),
-                eq4(promoCodes.usageLimit, 0),
+            and3(
+              eq5(promoCodes.id, appliedPromoRow.id),
+              or2(
+                isNull2(promoCodes.usageLimit),
+                eq5(promoCodes.usageLimit, 0),
                 lt(promoCodes.usedCount, promoCodes.usageLimit)
               )
             )
@@ -8248,18 +9792,11 @@ app.post("/api/orders", paymentRateLimit, requireAuth, async (req, res) => {
             throw new Error("\u0638\u0631\u0641\u06CC\u062A \u06A9\u0644 \u0627\u0633\u062A\u0641\u0627\u062F\u0647 \u0627\u0632 \u0627\u06CC\u0646 \u06A9\u062F \u062A\u062E\u0641\u06CC\u0641 \u0628\u0647 \u0627\u062A\u0645\u0627\u0645 \u0631\u0633\u06CC\u062F\u0647 \u0627\u0633\u062A.");
           }
         }
-        const [debitedUser] = await tx.update(users).set({
-          walletBalanceIrr: sql`${users.walletBalanceIrr} - ${totalIrr}`,
-          walletBalanceUsd: sql`GREATEST(0, ${users.walletBalanceUsd} - ${totalUsd})`
-        }).where(and2(eq4(users.id, userId), gte(users.walletBalanceIrr, totalIrr))).returning();
-        if (!debitedUser) {
-          return { error: "INSUFFICIENT_WALLET" };
-        }
         for (const r of rows) {
           const [updatedProd] = await tx.update(products).set({
             stock: sql`${products.stock} - ${r.item.quantity}`,
             isAvailable: sql`(${products.stock} - ${r.item.quantity}) > 0`
-          }).where(and2(eq4(products.id, r.product.id), gte(products.stock, r.item.quantity))).returning({
+          }).where(and3(eq5(products.id, r.product.id), gte(products.stock, r.item.quantity))).returning({
             id: products.id,
             stock: products.stock,
             variants: products.variants
@@ -8268,7 +9805,7 @@ app.post("/api/orders", paymentRateLimit, requireAuth, async (req, res) => {
             throw new Error(`\u0645\u0648\u062C\u0648\u062F\u06CC \u0645\u062D\u0635\u0648\u0644 ${r.product.nameFa || r.product.nameEn} \u06A9\u0627\u0641\u06CC \u0646\u06CC\u0633\u062A.`);
           }
           const nextVariants = updatedProd.variants.length > 0 ? updatedProd.variants.map((v, i) => i === 0 ? { ...v, stock: updatedProd.stock } : v) : updatedProd.variants;
-          await tx.update(products).set({ variants: nextVariants }).where(eq4(products.id, updatedProd.id));
+          await tx.update(products).set({ variants: nextVariants }).where(eq5(products.id, updatedProd.id));
         }
         const [createdOrder2] = await tx.insert(orders).values({
           userId,
@@ -8280,6 +9817,11 @@ app.post("/api/orders", paymentRateLimit, requireAuth, async (req, res) => {
           subtotalIrr,
           discountIrr,
           shippingFeeIrr,
+          actualShippingCostIrr,
+          packagingCostIrr,
+          totalWeightGrams,
+          shippingMethod,
+          province,
           totalIrr,
           promoCode: appliedPromoRow ? appliedPromoRow.code : null,
           freeShippingApplied,
@@ -8287,11 +9829,64 @@ app.post("/api/orders", paymentRateLimit, requireAuth, async (req, res) => {
           paymentMethod: "wallet",
           paymentStatus: "paid",
           status: "confirmed",
+          carrierProvider: opSettings.postalCarrierDefault || "iran_post",
           shippingDetails: {
             ...parsed.data.shippingDetails,
-            stageTimestamps: { confirmed: (/* @__PURE__ */ new Date()).toISOString() }
+            province,
+            shippingMethod,
+            stageTimestamps: {
+              awaiting_payment: (/* @__PURE__ */ new Date()).toISOString(),
+              confirmed: (/* @__PURE__ */ new Date()).toISOString()
+            }
           }
         }).returning();
+        const safeSub = Math.max(1, subtotalIrr);
+        for (const r of rows) {
+          const discounted = applyProductDiscount(
+            resolveVariantPricing(r.product, r.item.variantLabel).unitPriceUsd,
+            resolveVariantPricing(r.product, r.item.variantLabel).unitPriceIrr,
+            r.product.discountPercent
+          );
+          const lineGrossIrr = discounted.finalIrr * r.item.quantity;
+          const lineDiscountIrr = discountIrr > 0 ? Math.round(lineGrossIrr / safeSub * discountIrr) : 0;
+          const unitDiscountIrr = r.item.quantity > 0 ? Math.round(lineDiscountIrr / r.item.quantity) : 0;
+          const lineRevenueIrr = Math.max(0, lineGrossIrr - lineDiscountIrr);
+          const unitCostIrr = Math.max(0, r.product.purchaseCostIrr || 0);
+          const lineCostIrr = unitCostIrr * r.item.quantity;
+          await tx.insert(inventoryMovements).values({
+            productId: r.product.id,
+            orderId: createdOrder2.id,
+            movementType: "sale_decrement",
+            delta: -r.item.quantity,
+            stockBefore: r.product.stock,
+            stockAfter: Math.max(0, r.product.stock - r.item.quantity),
+            reason: `\u0641\u0631\u0648\u0634 \u0633\u0641\u0627\u0631\u0634 ${orderNumber} (\u06A9\u06CC\u0641 \u067E\u0648\u0644)`,
+            actorUserId: userId
+          });
+          await tx.insert(orderFinancialSnapshots).values({
+            orderId: createdOrder2.id,
+            productId: r.product.id,
+            productNameFa: r.product.nameFa,
+            productNameEn: r.product.nameEn,
+            category: r.product.category,
+            quantity: r.item.quantity,
+            unitCostIrr,
+            unitSaleIrr: discounted.finalIrr,
+            unitDiscountIrr,
+            lineRevenueIrr,
+            lineCostIrr,
+            lineGrossProfitIrr: lineRevenueIrr - lineCostIrr
+          });
+        }
+        await tx.insert(orderStatusHistory).values({
+          orderId: createdOrder2.id,
+          fromStatus: "awaiting_payment",
+          toStatus: "confirmed",
+          changedByUserId: userId,
+          actorRole: "system",
+          note: "\u067E\u0631\u062F\u0627\u062E\u062A \u0633\u0641\u0627\u0631\u0634 \u0627\u0632 \u06A9\u06CC\u0641 \u067E\u0648\u0644 \u0628\u0627 \u0645\u0648\u0641\u0642\u06CC\u062A \u0627\u0646\u062C\u0627\u0645 \u0634\u062F.",
+          smsTriggered: true
+        });
         await tx.insert(walletTransactions).values({
           userId,
           type: "purchase",
@@ -8303,7 +9898,7 @@ app.post("/api/orders", paymentRateLimit, requireAuth, async (req, res) => {
           descriptionEn: `Order payment ${orderNumber}`,
           descriptionFa: `\u067E\u0631\u062F\u0627\u062E\u062A \u0633\u0641\u0627\u0631\u0634 ${orderNumber} \u0627\u0632 \u06A9\u06CC\u0641 \u067E\u0648\u0644`
         });
-        await tx.delete(cartItems).where(eq4(cartItems.userId, userId));
+        await tx.delete(cartItems).where(eq5(cartItems.userId, userId));
         return { order: createdOrder2 };
       });
       if ("error" in paidResult) {
@@ -8311,7 +9906,32 @@ app.post("/api/orders", paymentRateLimit, requireAuth, async (req, res) => {
       }
       invalidateCatalogCaches();
       invalidateProductEngagementCache();
-      void sendKavenegarOrderConfirmedSms(parsed.data.shippingDetails.phone, paidResult.order.orderNumber);
+      void enqueueCustomerOrderSms({
+        orderId: paidResult.order.id,
+        orderNumber: paidResult.order.orderNumber,
+        phone: parsed.data.shippingDetails.phone,
+        eventType: "order_confirmed",
+        dedupeSuffix: "wallet"
+      });
+      void enqueueAdminNewOrderSms({
+        orderId: paidResult.order.id,
+        orderNumber: paidResult.order.orderNumber,
+        createdAt: paidResult.order.createdAt,
+        customerName: parsed.data.shippingDetails.fullName,
+        customerPhone: parsed.data.shippingDetails.phone,
+        province,
+        city: parsed.data.shippingDetails.city,
+        address: parsed.data.shippingDetails.address,
+        postalCode: parsed.data.shippingDetails.postalCode,
+        items: orderItems,
+        subtotalIrr,
+        shippingFeeIrr,
+        discountIrr,
+        totalIrr,
+        paymentMethod: "wallet",
+        adminPhone: opSettings.adminSmsPhone,
+        enabled: opSettings.adminSmsEnabled
+      });
       return res.json({ order: paidResult.order, requiresGateway: false });
     }
     const payableIrr = Math.max(1e3, totalIrr);
@@ -8333,6 +9953,11 @@ app.post("/api/orders", paymentRateLimit, requireAuth, async (req, res) => {
       subtotalIrr,
       discountIrr,
       shippingFeeIrr,
+      actualShippingCostIrr,
+      packagingCostIrr,
+      totalWeightGrams,
+      shippingMethod,
+      province,
       totalIrr: payableIrr,
       promoCode: appliedPromoRow ? appliedPromoRow.code : null,
       freeShippingApplied,
@@ -8341,8 +9966,23 @@ app.post("/api/orders", paymentRateLimit, requireAuth, async (req, res) => {
       paymentStatus: "pending",
       zarinpalAuthority: zp.authority,
       status: "awaiting_payment",
-      shippingDetails: parsed.data.shippingDetails
+      carrierProvider: opSettings.postalCarrierDefault || "iran_post",
+      shippingDetails: {
+        ...parsed.data.shippingDetails,
+        province,
+        shippingMethod,
+        stageTimestamps: { awaiting_payment: (/* @__PURE__ */ new Date()).toISOString() }
+      }
     }).returning();
+    await db.insert(orderStatusHistory).values({
+      orderId: createdOrder.id,
+      fromStatus: "awaiting_payment",
+      toStatus: "awaiting_payment",
+      changedByUserId: userId,
+      actorRole: "customer",
+      note: "\u062B\u0628\u062A \u0627\u0648\u0644\u06CC\u0647 \u0633\u0641\u0627\u0631\u0634 \u0648 \u0627\u0646\u062A\u0642\u0627\u0644 \u0628\u0647 \u062F\u0631\u06AF\u0627\u0647 \u067E\u0631\u062F\u0627\u062E\u062A \u0632\u0631\u06CC\u0646\u200C\u067E\u0627\u0644",
+      smsTriggered: false
+    });
     res.json({
       order: createdOrder,
       requiresGateway: true,
@@ -8364,7 +10004,7 @@ app.post("/api/orders/:id/retry-payment", paymentRateLimit, requireAuth, async (
   }
   try {
     const userId = req.dbUser.id;
-    const [order] = await db.select().from(orders).where(and2(eq4(orders.id, orderId), eq4(orders.userId, userId))).limit(1);
+    const [order] = await db.select().from(orders).where(and3(eq5(orders.id, orderId), eq5(orders.userId, userId))).limit(1);
     if (!order) {
       return res.status(404).json({ error: "Order not found" });
     }
@@ -8372,7 +10012,7 @@ app.post("/api/orders/:id/retry-payment", paymentRateLimit, requireAuth, async (
       return res.status(400).json({ error: "Order is already paid" });
     }
     for (const item of order.items) {
-      const [prod] = await db.select().from(products).where(eq4(products.id, item.productId)).limit(1);
+      const [prod] = await db.select().from(products).where(eq5(products.id, item.productId)).limit(1);
       if (!prod || !prod.isAvailable || prod.stock < item.quantity) {
         return res.status(400).json({
           error: `\u0645\u0648\u062C\u0648\u062F\u06CC \u0645\u062D\u0635\u0648\u0644 ${item.nameFa || item.nameEn} \u062F\u0631 \u062D\u0627\u0644 \u062D\u0627\u0636\u0631 \u06A9\u0627\u0641\u06CC \u0646\u06CC\u0633\u062A.`
@@ -8394,7 +10034,7 @@ app.post("/api/orders/:id/retry-payment", paymentRateLimit, requireAuth, async (
       paymentStatus: "pending",
       status: "awaiting_payment",
       zarinpalAuthority: zp.authority
-    }).where(eq4(orders.id, order.id));
+    }).where(eq5(orders.id, order.id));
     res.json({
       orderId: order.id,
       orderNumber: order.orderNumber,
@@ -8483,11 +10123,11 @@ app.post("/api/payments/zarinpal/verify", paymentRateLimit, requireAuth, async (
 app.get("/api/me/export", requireAuth, async (req, res) => {
   try {
     const userId = req.dbUser.id;
-    const [profile] = await db.select().from(skinProfiles).where(eq4(skinProfiles.userId, userId));
-    const userAssessments = await db.select().from(assessments).where(eq4(assessments.userId, userId));
-    const userRoutines = await db.select().from(routines).where(eq4(routines.userId, userId));
-    const userOrders = await db.select().from(orders).where(eq4(orders.userId, userId));
-    const userJourney = await db.select().from(skinJourneyEntries).where(eq4(skinJourneyEntries.userId, userId));
+    const [profile] = await db.select().from(skinProfiles).where(eq5(skinProfiles.userId, userId));
+    const userAssessments = await db.select().from(assessments).where(eq5(assessments.userId, userId));
+    const userRoutines = await db.select().from(routines).where(eq5(routines.userId, userId));
+    const userOrders = await db.select().from(orders).where(eq5(orders.userId, userId));
+    const userJourney = await db.select().from(skinJourneyEntries).where(eq5(skinJourneyEntries.userId, userId));
     res.json({
       exportedAt: (/* @__PURE__ */ new Date()).toISOString(),
       user: serializeUserForClient(req.dbUser),
@@ -8504,7 +10144,9 @@ app.get("/api/me/export", requireAuth, async (req, res) => {
 });
 app.delete("/api/me", requireAuth, async (req, res) => {
   try {
-    await db.delete(users).where(eq4(users.id, req.dbUser.id));
+    const userId = req.dbUser.id;
+    await db.delete(users).where(eq5(users.id, userId));
+    await deleteAllUserTrackingPhotos(userId);
     res.json({ deleted: true });
   } catch (error) {
     console.error("Account deletion error:", error);
@@ -8516,6 +10158,7 @@ function checkAdminGateRateLimit(key) {
   const now = Date.now();
   const entry = adminLoginRateWindow.get(key);
   if (!entry || entry.resetAt < now) {
+    pruneRateWindowIfFull(adminLoginRateWindow, now);
     adminLoginRateWindow.set(key, { count: 1, resetAt: now + 10 * 6e4 });
     return true;
   }
@@ -8671,7 +10314,7 @@ app.patch("/api/admin/access/credentials", requireAdmin, async (req, res) => {
         salt,
         configuredByUserId: req.dbUser.id,
         updatedAt: /* @__PURE__ */ new Date()
-      }).where(eq4(adminAccessConfig.id, existing.id));
+      }).where(eq5(adminAccessConfig.id, existing.id));
     } else {
       await db.insert(adminAccessConfig).values({
         designatedPhone: creds.identifier,
@@ -8813,7 +10456,7 @@ app.put("/api/admin/sender-info", requireAdmin, async (req, res) => {
         filterConfig: mergedFilterConfig,
         updatedByUserId: req.dbUser.id,
         updatedAt: /* @__PURE__ */ new Date()
-      }).where(eq4(storefrontConfig.id, existing.id));
+      }).where(eq5(storefrontConfig.id, existing.id));
     } else {
       await db.insert(storefrontConfig).values({
         highlights: DEFAULT_STOREFRONT_HIGHLIGHTS,
@@ -8853,7 +10496,7 @@ app.put("/api/admin/storefront-config", requireAdmin, async (req, res) => {
         filterConfig: filterConfigToPersist,
         updatedByUserId: req.dbUser.id,
         updatedAt: /* @__PURE__ */ new Date()
-      }).where(eq4(storefrontConfig.id, existing.id)).returning();
+      }).where(eq5(storefrontConfig.id, existing.id)).returning();
     } else {
       [saved] = await db.insert(storefrontConfig).values({
         highlights: parsed.data.highlights,
@@ -8883,7 +10526,7 @@ app.get("/api/admin/overview", requireAdmin, async (_req, res) => {
     const [{ value: totalAssessments }] = await db.select({ value: count2() }).from(assessments);
     const [{ value: totalRoutines }] = await db.select({ value: count2() }).from(routines);
     const [{ value: totalOrders }] = await db.select({ value: count2() }).from(orders);
-    const [{ value: completedSteps }] = await db.select({ value: count2() }).from(routineLogs).where(eq4(routineLogs.status, "completed"));
+    const [{ value: completedSteps }] = await db.select({ value: count2() }).from(routineLogs).where(eq5(routineLogs.status, "completed"));
     const [{ value: totalTokens }] = await db.select({ value: sql`COALESCE(SUM(${aiUsageLogs.estimatedTokens}), 0)` }).from(aiUsageLogs);
     const allProducts = await db.select().from(products).orderBy(products.id);
     const recentOrders = await db.select().from(orders).orderBy(desc(orders.createdAt)).limit(100);
@@ -8911,7 +10554,7 @@ app.get("/api/admin/overview", requireAdmin, async (_req, res) => {
       createdAt: productReviews.createdAt,
       productNameFa: products.nameFa,
       productNameEn: products.nameEn
-    }).from(productReviews).leftJoin(products, eq4(productReviews.productId, products.id)).orderBy(desc(productReviews.createdAt)).limit(60);
+    }).from(productReviews).leftJoin(products, eq5(productReviews.productId, products.id)).orderBy(desc(productReviews.createdAt)).limit(60);
     const topicRows = await db.select().from(communityTopics).orderBy(desc(communityTopics.createdAt)).limit(60);
     const promoRows = await db.select().from(promoCodes).orderBy(desc(promoCodes.createdAt));
     const openAiKey = (process.env.OPENAI_API_KEY || process.env.GPT_API_KEY || "").trim();
@@ -9037,8 +10680,13 @@ var adminProductSchema = z.object({
   imageUrl: z.string().min(1).max(1500).refine(isSafeImageUrl, "Invalid image URL"),
   priceUsd: z.number().int().min(0),
   priceIrr: z.number().int().min(0),
+  purchaseCostIrr: z.number().int().min(0).optional(),
   discountPercent: z.number().int().min(0).max(95).default(0),
   stock: z.number().int().min(0),
+  lowStockThreshold: z.number().int().min(0).max(500).optional(),
+  weightGrams: z.number().int().min(1).max(5e4).optional(),
+  volumeMl: z.number().int().min(1).max(1e4).optional(),
+  disablePurchaseOutOfStock: z.boolean().optional(),
   isAvailable: z.boolean().default(true),
   status: z.enum(["active", "draft", "archived"]).default("active"),
   skinSuitability: z.array(z.string()).default(["normal", "combination"]),
@@ -9205,7 +10853,7 @@ app.post("/api/admin/products/import-csv", requireAdmin, async (req, res) => {
         hasSizeMl,
         ...rest
       } = item;
-      const [existing] = await db.select().from(products).where(eq4(products.sku, rest.sku)).limit(1);
+      const [existing] = await db.select().from(products).where(eq5(products.sku, rest.sku)).limit(1);
       if (existing) {
         const nextPriceUsd = hasPriceUsd === false ? existing.priceUsd : rest.priceUsd;
         const nextPriceIrr = hasPriceIrr === false ? existing.priceIrr : rest.priceIrr;
@@ -9266,7 +10914,7 @@ app.post("/api/admin/products/import-csv", requireAdmin, async (req, res) => {
           fullIngredients: hasFullIngredients && fullIngredients && fullIngredients.length > 0 ? fullIngredients : existing.fullIngredients,
           activeIngredients: nextActives,
           variants: nextVariants
-        }).where(eq4(products.id, existing.id));
+        }).where(eq5(products.id, existing.id));
       } else {
         await db.insert(products).values({
           ...rest,
@@ -9305,7 +10953,7 @@ app.patch("/api/admin/products/:id", requireAdmin, async (req, res) => {
     return res.status(400).json({ error: "Invalid product update" });
   }
   try {
-    const [existing] = await db.select().from(products).where(eq4(products.id, id)).limit(1);
+    const [existing] = await db.select().from(products).where(eq5(products.id, id)).limit(1);
     if (!existing) return res.status(404).json({ error: "Product not found" });
     const nextPriceUsd = parsed.data.priceUsd ?? existing.priceUsd;
     const nextPriceIrr = parsed.data.priceIrr ?? existing.priceIrr;
@@ -9332,7 +10980,7 @@ app.patch("/api/admin/products/:id", requireAdmin, async (req, res) => {
       } : {},
       variants: nextVariants
     };
-    const [updated] = await db.update(products).set(normalizedPatch).where(eq4(products.id, id)).returning();
+    const [updated] = await db.update(products).set(normalizedPatch).where(eq5(products.id, id)).returning();
     invalidateCatalogCaches();
     res.json(updated);
   } catch (error) {
@@ -9408,9 +11056,9 @@ app.post("/api/admin/products/bulk-edit", requireAdmin, async (req, res) => {
       targetRows = await db.select().from(products).where(inArray(products.id, uniqueIds));
     } else if (applyToAll) {
       const conditions = [];
-      if (category && category !== "all") conditions.push(eq4(products.category, category));
-      if (status && status !== "all") conditions.push(eq4(products.status, status));
-      targetRows = conditions.length > 0 ? await db.select().from(products).where(and2(...conditions)) : await db.select().from(products);
+      if (category && category !== "all") conditions.push(eq5(products.category, category));
+      if (status && status !== "all") conditions.push(eq5(products.status, status));
+      targetRows = conditions.length > 0 ? await db.select().from(products).where(and3(...conditions)) : await db.select().from(products);
     } else {
       return res.status(400).json({ error: "Select products or choose target group" });
     }
@@ -9456,7 +11104,7 @@ app.post("/api/admin/products/bulk-edit", requireAdmin, async (req, res) => {
         if (action.type === "set_pregnancy_safe") {
           const currentFlags = Array.isArray(row.contraindicatedFlags) ? row.contraindicatedFlags : [];
           const nextFlags = action.pregnancySafe ? currentFlags.filter((f) => f !== "pregnancy" && f !== "pregnancy_unsafe") : Array.from(/* @__PURE__ */ new Set([...currentFlags, "pregnancy"]));
-          await tx.update(products).set({ contraindicatedFlags: nextFlags }).where(eq4(products.id, row.id));
+          await tx.update(products).set({ contraindicatedFlags: nextFlags }).where(eq5(products.id, row.id));
           updatedCount += 1;
         } else if (action.type === "make_available") {
           const nextStock = row.stock > 0 ? row.stock : action.defaultStockIfZero;
@@ -9465,13 +11113,13 @@ app.post("/api/admin/products/bulk-edit", requireAdmin, async (req, res) => {
             status: action.activateStatus ? "active" : row.status,
             stock: nextStock,
             variants: syncFirstVariant(row.variants, row.priceUsd, row.priceIrr, nextStock)
-          }).where(eq4(products.id, row.id));
+          }).where(eq5(products.id, row.id));
           updatedCount += 1;
         } else if (action.type === "set_status") {
           await tx.update(products).set({
             status: action.status,
             isAvailable: action.status === "active" ? row.stock > 0 : false
-          }).where(eq4(products.id, row.id));
+          }).where(eq5(products.id, row.id));
           updatedCount += 1;
         } else if (action.type === "adjust_stock") {
           const nextStock = action.mode === "add" ? row.stock + action.amount : action.mode === "subtract" ? Math.max(0, row.stock - action.amount) : Math.max(0, action.amount);
@@ -9482,7 +11130,7 @@ app.post("/api/admin/products/bulk-edit", requireAdmin, async (req, res) => {
             isAvailable: nextIsAvailable,
             status: nextStatus,
             variants: syncFirstVariant(row.variants, row.priceUsd, row.priceIrr, nextStock)
-          }).where(eq4(products.id, row.id));
+          }).where(eq5(products.id, row.id));
           updatedCount += 1;
         } else if (action.type === "adjust_price") {
           let rawIrr = row.priceIrr;
@@ -9503,7 +11151,7 @@ app.post("/api/admin/products/bulk-edit", requireAdmin, async (req, res) => {
             priceIrr: nextPriceIrr,
             priceUsd: nextPriceUsd,
             variants: syncFirstVariant(row.variants, nextPriceUsd, nextPriceIrr, row.stock)
-          }).where(eq4(products.id, row.id));
+          }).where(eq5(products.id, row.id));
           updatedCount += 1;
         }
       }
@@ -9536,9 +11184,9 @@ app.post("/api/admin/products/bulk-discount", requireAdmin, async (req, res) => 
     let updatedRows = [];
     if (applyToAll) {
       const conditions = [];
-      if (category && category !== "all") conditions.push(eq4(products.category, category));
-      if (status && status !== "all") conditions.push(eq4(products.status, status));
-      updatedRows = conditions.length > 0 ? await db.update(products).set({ discountPercent }).where(and2(...conditions)).returning({ id: products.id }) : await db.update(products).set({ discountPercent }).returning({ id: products.id });
+      if (category && category !== "all") conditions.push(eq5(products.category, category));
+      if (status && status !== "all") conditions.push(eq5(products.status, status));
+      updatedRows = conditions.length > 0 ? await db.update(products).set({ discountPercent }).where(and3(...conditions)).returning({ id: products.id }) : await db.update(products).set({ discountPercent }).returning({ id: products.id });
     } else if (ids && ids.length > 0) {
       updatedRows = await db.update(products).set({ discountPercent }).where(inArray(products.id, ids)).returning({ id: products.id });
     } else {
@@ -9572,9 +11220,9 @@ app.post("/api/admin/products/bulk-delete", requireAdmin, async (req, res) => {
     let targetIds = [];
     if (deleteAll) {
       const conditions = [];
-      if (category && category !== "all") conditions.push(eq4(products.category, category));
-      if (status && status !== "all") conditions.push(eq4(products.status, status));
-      const rows = conditions.length > 0 ? await db.select({ id: products.id }).from(products).where(and2(...conditions)) : await db.select({ id: products.id }).from(products);
+      if (category && category !== "all") conditions.push(eq5(products.category, category));
+      if (status && status !== "all") conditions.push(eq5(products.status, status));
+      const rows = conditions.length > 0 ? await db.select({ id: products.id }).from(products).where(and3(...conditions)) : await db.select({ id: products.id }).from(products);
       targetIds = rows.map((r) => r.id);
     } else if (ids && ids.length > 0) {
       targetIds = Array.from(new Set(ids));
@@ -9621,9 +11269,9 @@ app.delete("/api/admin/products/:id", requireAdmin, async (req, res) => {
   if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "Invalid product ID" });
   try {
     if (permanent) {
-      const [linkedStep] = await db.select({ id: routineSteps.id }).from(routineSteps).where(eq4(routineSteps.productId, id)).limit(1);
+      const [linkedStep] = await db.select({ id: routineSteps.id }).from(routineSteps).where(eq5(routineSteps.productId, id)).limit(1);
       if (linkedStep) {
-        await db.update(products).set({ status: "archived", isAvailable: false }).where(eq4(products.id, id));
+        await db.update(products).set({ status: "archived", isAvailable: false }).where(eq5(products.id, id));
         invalidateCatalogCaches();
         return res.json({
           archived: true,
@@ -9631,11 +11279,11 @@ app.delete("/api/admin/products/:id", requireAdmin, async (req, res) => {
           message: "Product is used in user routines and was archived instead of permanently deleted."
         });
       }
-      await db.delete(products).where(eq4(products.id, id));
+      await db.delete(products).where(eq5(products.id, id));
       invalidateCatalogCaches();
       return res.json({ deleted: true, archived: false });
     }
-    await db.update(products).set({ status: "archived", isAvailable: false }).where(eq4(products.id, id));
+    await db.update(products).set({ status: "archived", isAvailable: false }).where(eq5(products.id, id));
     invalidateCatalogCaches();
     res.json({ archived: true, deleted: false });
   } catch (error) {
@@ -9646,20 +11294,37 @@ app.delete("/api/admin/products/:id", requireAdmin, async (req, res) => {
 app.patch("/api/admin/orders/:id", requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
   const parsed = z.object({
-    status: z.enum(["awaiting_payment", "confirmed", "preparing", "shipped", "delivered", "cancelled"]).optional(),
+    status: z.enum([
+      "awaiting_payment",
+      "confirmed",
+      "preparing",
+      "handed_to_carrier",
+      "shipped",
+      "out_for_delivery",
+      "delivered",
+      "cancelled",
+      "returned"
+    ]).optional(),
     paymentStatus: z.enum(["pending", "paid", "failed"]).optional(),
-    trackingCode: z.string().trim().max(48).optional()
+    trackingCode: z.string().trim().max(64).optional(),
+    carrierProvider: z.enum(["iran_post", "tipax", "manual"]).optional(),
+    adminNote: z.string().max(1e3).optional(),
+    historyNote: z.string().max(500).optional()
   }).safeParse(req.body);
-  if (!Number.isInteger(id) || !parsed.success || !parsed.data.status && !parsed.data.paymentStatus && parsed.data.trackingCode === void 0) {
+  if (!Number.isInteger(id) || !parsed.success || !parsed.data.status && !parsed.data.paymentStatus && parsed.data.trackingCode === void 0 && parsed.data.carrierProvider === void 0 && parsed.data.adminNote === void 0) {
     return res.status(400).json({ error: "Invalid order update" });
   }
   try {
-    const [existing] = await db.select().from(orders).where(eq4(orders.id, id)).limit(1);
+    const [existing] = await db.select().from(orders).where(eq5(orders.id, id)).limit(1);
     if (!existing) return res.status(404).json({ error: "Order not found" });
     const nextStatus = parsed.data.status || (parsed.data.paymentStatus === "paid" && existing.status === "awaiting_payment" ? "confirmed" : void 0);
-    const patchData = {};
-    if (nextStatus) patchData.status = nextStatus;
-    if (parsed.data.paymentStatus) patchData.paymentStatus = parsed.data.paymentStatus;
+    if (nextStatus && nextStatus !== existing.status && !canTransitionOrderStatus(existing.status, nextStatus)) {
+      return res.status(400).json({
+        error: `\u062A\u063A\u06CC\u06CC\u0631 \u0648\u0636\u0639\u06CC\u062A \u0627\u0632 \xAB${getOrderStatusLabelFa(existing.status)}\xBB \u0628\u0647 \xAB${getOrderStatusLabelFa(nextStatus)}\xBB \u0645\u062C\u0627\u0632 \u0646\u06CC\u0633\u062A.`
+      });
+    }
+    const opSettings = await getOrInitStoreSettings();
+    const shouldRestoreStock = Boolean(nextStatus) && nextStatus !== existing.status && !existing.stockRestored && existing.paymentStatus === "paid" && (nextStatus === "cancelled" && opSettings.autoRestoreStockOnCancel || nextStatus === "returned" && opSettings.autoRestoreStockOnReturn);
     const existingShipping = existing.shippingDetails || {
       fullName: "",
       phone: "",
@@ -9668,20 +11333,82 @@ app.patch("/api/admin/orders/:id", requireAdmin, async (req, res) => {
       postalCode: ""
     };
     const nextStageTimestamps = { ...existingShipping.stageTimestamps || {} };
-    if (nextStatus) {
+    if (nextStatus && nextStatus !== existing.status) {
       nextStageTimestamps[nextStatus] = (/* @__PURE__ */ new Date()).toISOString();
     }
     const nextTrackingCode = parsed.data.trackingCode !== void 0 ? parsed.data.trackingCode.trim() : existingShipping.trackingCode;
-    patchData.shippingDetails = {
-      ...existingShipping,
-      ...nextTrackingCode ? { trackingCode: nextTrackingCode } : {},
-      ...parsed.data.trackingCode === "" ? { trackingCode: void 0 } : {},
-      stageTimestamps: nextStageTimestamps
+    const patchData = {
+      shippingDetails: {
+        ...existingShipping,
+        ...nextTrackingCode ? { trackingCode: nextTrackingCode } : {},
+        ...parsed.data.trackingCode === "" ? { trackingCode: void 0 } : {},
+        stageTimestamps: nextStageTimestamps
+      }
     };
-    const [updated] = await db.update(orders).set(patchData).where(eq4(orders.id, id)).returning();
+    if (nextStatus) patchData.status = nextStatus;
+    if (parsed.data.paymentStatus) patchData.paymentStatus = parsed.data.paymentStatus;
+    if (parsed.data.carrierProvider) patchData.carrierProvider = parsed.data.carrierProvider;
+    if (parsed.data.trackingCode !== void 0) {
+      patchData.carrierTrackingCode = nextTrackingCode || null;
+    }
+    if (parsed.data.adminNote !== void 0) patchData.adminNote = parsed.data.adminNote.trim();
+    if (shouldRestoreStock) patchData.stockRestored = true;
+    const updated = await db.transaction(async (trx) => {
+      if (shouldRestoreStock) {
+        for (const item of existing.items || []) {
+          const [prod] = await trx.select().from(products).where(eq5(products.id, item.productId)).limit(1);
+          if (!prod) continue;
+          const nextStock = prod.stock + item.quantity;
+          const nextVariants = prod.variants.length > 0 ? prod.variants.map((v, i) => i === 0 ? { ...v, stock: nextStock } : v) : prod.variants;
+          await trx.update(products).set({ stock: nextStock, isAvailable: nextStock > 0, variants: nextVariants }).where(eq5(products.id, prod.id));
+          await trx.insert(inventoryMovements).values({
+            productId: prod.id,
+            orderId: existing.id,
+            movementType: nextStatus === "returned" ? "return_restore" : "cancel_restore",
+            delta: item.quantity,
+            stockBefore: prod.stock,
+            stockAfter: nextStock,
+            reason: nextStatus === "returned" ? `\u0628\u0627\u0632\u06AF\u0634\u062A \u0645\u0648\u062C\u0648\u062F\u06CC \u0645\u0631\u062C\u0648\u0639\u06CC \u0633\u0641\u0627\u0631\u0634 ${existing.orderNumber}` : `\u0628\u0627\u0632\u06AF\u0634\u062A \u0645\u0648\u062C\u0648\u062F\u06CC \u0644\u063A\u0648 \u0633\u0641\u0627\u0631\u0634 ${existing.orderNumber}`,
+            actorUserId: req.dbUser?.id ?? null
+          });
+        }
+      }
+      const [row] = await trx.update(orders).set(patchData).where(eq5(orders.id, id)).returning();
+      if (row && nextStatus && nextStatus !== existing.status) {
+        const smsImportant = isValidOrderStatus(nextStatus) ? ORDER_STATUS_META[nextStatus].smsImportant : false;
+        await trx.insert(orderStatusHistory).values({
+          orderId: row.id,
+          fromStatus: existing.status,
+          toStatus: nextStatus,
+          changedByUserId: req.dbUser?.id ?? null,
+          actorRole: "admin",
+          note: (parsed.data.historyNote || parsed.data.adminNote || "").trim(),
+          smsTriggered: smsImportant
+        });
+      }
+      return row;
+    });
     if (!updated) return res.status(404).json({ error: "Order not found" });
-    if (nextStatus) {
-      void sendKavenegarOrderStatusSms(updated.shippingDetails?.phone, updated.orderNumber, nextStatus);
+    if (shouldRestoreStock) invalidateCatalogCaches();
+    if (nextStatus && nextStatus !== existing.status && isValidOrderStatus(nextStatus) && ORDER_STATUS_META[nextStatus].smsImportant) {
+      void enqueueCustomerOrderSms({
+        orderId: updated.id,
+        orderNumber: updated.orderNumber,
+        phone: updated.shippingDetails?.phone,
+        eventType: "status_change",
+        status: nextStatus,
+        trackingCode: nextTrackingCode || void 0,
+        dedupeSuffix: `${nextStatus}:${Date.now()}`
+      });
+    } else if (parsed.data.trackingCode !== void 0 && nextTrackingCode && nextTrackingCode !== existing.carrierTrackingCode && nextTrackingCode !== existing.shippingDetails?.trackingCode) {
+      void enqueueCustomerOrderSms({
+        orderId: updated.id,
+        orderNumber: updated.orderNumber,
+        phone: updated.shippingDetails?.phone,
+        eventType: "tracking_code",
+        trackingCode: nextTrackingCode,
+        dedupeSuffix: nextTrackingCode
+      });
     }
     res.json(updated);
   } catch (error) {
@@ -9701,17 +11428,21 @@ app.patch("/api/admin/users/:id", requireAdmin, async (req, res) => {
   }
   try {
     const result = await db.transaction(async (trx) => {
-      const [existing] = await trx.select().from(users).where(eq4(users.id, targetUserId)).limit(1);
+      const [existing] = await trx.select({
+        id: users.id,
+        role: users.role,
+        walletBalanceIrr: users.walletBalanceIrr
+      }).from(users).where(eq5(users.id, targetUserId)).for("update").limit(1);
       if (!existing) return null;
       const nextRole = parsed.data.role ?? existing.role;
       const deltaIrr = parsed.data.walletDeltaIrr ?? 0;
-      const nextWalletIrr = Math.max(0, existing.walletBalanceIrr + deltaIrr);
-      const nextWalletUsd = Math.round(nextWalletIrr / TOMAN_PER_USD_CENT);
       const [updatedUser] = await trx.update(users).set({
         role: nextRole,
-        walletBalanceIrr: nextWalletIrr,
-        walletBalanceUsd: nextWalletUsd
-      }).where(eq4(users.id, targetUserId)).returning({
+        ...deltaIrr !== 0 ? {
+          walletBalanceIrr: sql`GREATEST(0, ${users.walletBalanceIrr} + ${deltaIrr})`,
+          walletBalanceUsd: sql`ROUND(GREATEST(0, ${users.walletBalanceIrr} + ${deltaIrr})::numeric / ${TOMAN_PER_USD_CENT})::integer`
+        } : {}
+      }).where(eq5(users.id, targetUserId)).returning({
         id: users.id,
         uid: users.uid,
         email: users.email,
@@ -9723,18 +11454,19 @@ app.patch("/api/admin/users/:id", requireAdmin, async (req, res) => {
         preferredLanguage: users.preferredLanguage,
         createdAt: users.createdAt
       });
-      if (deltaIrr !== 0) {
-        const absIrr = Math.abs(deltaIrr);
-        const note = parsed.data.reason?.trim() || (deltaIrr > 0 ? "Admin wallet credit" : "Admin wallet adjustment");
+      const appliedDeltaIrr = updatedUser.walletBalanceIrr - existing.walletBalanceIrr;
+      if (appliedDeltaIrr !== 0) {
+        const absIrr = Math.abs(appliedDeltaIrr);
+        const note = parsed.data.reason?.trim() || (appliedDeltaIrr > 0 ? "Admin wallet credit" : "Admin wallet adjustment");
         await trx.insert(walletTransactions).values({
           userId: targetUserId,
-          type: deltaIrr > 0 ? "topup" : "purchase",
+          type: appliedDeltaIrr > 0 ? "topup" : "purchase",
           amountUsd: Math.round(absIrr / TOMAN_PER_USD_CENT),
           amountIrr: absIrr,
           method: "admin",
           status: "paid",
           descriptionEn: note,
-          descriptionFa: parsed.data.reason?.trim() || (deltaIrr > 0 ? "\u0627\u0641\u0632\u0627\u06CC\u0634 \u0627\u0639\u062A\u0628\u0627\u0631 \u062A\u0648\u0633\u0637 \u0645\u062F\u06CC\u0631\u06CC\u062A" : "\u06A9\u0633\u0631 \u0627\u0639\u062A\u0628\u0627\u0631 \u062A\u0648\u0633\u0637 \u0645\u062F\u06CC\u0631\u06CC\u062A")
+          descriptionFa: parsed.data.reason?.trim() || (appliedDeltaIrr > 0 ? "\u0627\u0641\u0632\u0627\u06CC\u0634 \u0627\u0639\u062A\u0628\u0627\u0631 \u062A\u0648\u0633\u0637 \u0645\u062F\u06CC\u0631\u06CC\u062A" : "\u06A9\u0633\u0631 \u0627\u0639\u062A\u0628\u0627\u0631 \u062A\u0648\u0633\u0637 \u0645\u062F\u06CC\u0631\u06CC\u062A")
         });
       }
       await trx.insert(auditLogs).values({
@@ -9755,7 +11487,7 @@ app.delete("/api/admin/reviews/:id", requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "Invalid review ID" });
   try {
-    await db.delete(productReviews).where(eq4(productReviews.id, id));
+    await db.delete(productReviews).where(eq5(productReviews.id, id));
     res.json({ deleted: true });
   } catch (error) {
     console.error("Admin delete review error:", error);
@@ -9766,7 +11498,7 @@ app.delete("/api/admin/topics/:id", requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "Invalid topic ID" });
   try {
-    await db.delete(communityTopics).where(eq4(communityTopics.id, id));
+    await db.delete(communityTopics).where(eq5(communityTopics.id, id));
     res.json({ deleted: true });
   } catch (error) {
     console.error("Admin delete topic error:", error);
@@ -9816,7 +11548,7 @@ app.patch("/api/admin/science/:id", requireAdmin, async (req, res) => {
     return res.status(400).json({ error: "Invalid scientific ingredient update" });
   }
   try {
-    const [updated] = await db.update(scientificIngredients).set(parsed.data).where(eq4(scientificIngredients.id, id)).returning();
+    const [updated] = await db.update(scientificIngredients).set(parsed.data).where(eq5(scientificIngredients.id, id)).returning();
     if (!updated) return res.status(404).json({ error: "Ingredient not found" });
     invalidateCatalogCaches();
     res.json(updated);
@@ -9829,7 +11561,7 @@ app.delete("/api/admin/science/:id", requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "Invalid ingredient ID" });
   try {
-    await db.delete(scientificIngredients).where(eq4(scientificIngredients.id, id));
+    await db.delete(scientificIngredients).where(eq5(scientificIngredients.id, id));
     invalidateCatalogCaches();
     res.json({ deleted: true });
   } catch (error) {
@@ -9952,7 +11684,7 @@ app.patch("/api/admin/promos/:id", requireAdmin, async (req, res) => {
     });
   }
   try {
-    const [existing] = await db.select().from(promoCodes).where(eq4(promoCodes.id, id)).limit(1);
+    const [existing] = await db.select().from(promoCodes).where(eq5(promoCodes.id, id)).limit(1);
     if (!existing) return res.status(404).json({ error: "Promo code not found" });
     const mergedRaw = {
       code: parsed.data.code ?? existing.code,
@@ -9975,7 +11707,7 @@ app.patch("/api/admin/promos/:id", requireAdmin, async (req, res) => {
       isActive: parsed.data.isActive ?? existing.isActive
     };
     const values = normalizePromoMutationValues(mergedRaw);
-    const [updated] = await db.update(promoCodes).set(values).where(eq4(promoCodes.id, id)).returning();
+    const [updated] = await db.update(promoCodes).set(values).where(eq5(promoCodes.id, id)).returning();
     await db.insert(auditLogs).values({
       userId: req.dbUser.id,
       action: "admin_promo_updated",
@@ -9996,7 +11728,7 @@ app.delete("/api/admin/promos/:id", requireAdmin, async (req, res) => {
     return res.status(400).json({ error: "Invalid promo ID" });
   }
   try {
-    const [deleted] = await db.delete(promoCodes).where(eq4(promoCodes.id, id)).returning();
+    const [deleted] = await db.delete(promoCodes).where(eq5(promoCodes.id, id)).returning();
     if (!deleted) return res.status(404).json({ error: "Promo code not found" });
     await db.insert(auditLogs).values({
       userId: req.dbUser.id,
@@ -10007,6 +11739,752 @@ app.delete("/api/admin/promos/:id", requireAdmin, async (req, res) => {
   } catch (error) {
     console.error("Admin delete promo error:", error);
     res.status(500).json({ error: "Failed to delete promo code" });
+  }
+});
+var DEFAULT_STORE_OPERATIONAL_SETTINGS = {
+  adminSmsEnabled: false,
+  adminSmsPhone: "",
+  defaultPackagingCostIrr: 0,
+  defaultActualShippingShareIrr: 0,
+  activeShippingMethods: ["pishtaz", "special", "tipax", "express_city"],
+  postalCarrierDefault: "iran_post",
+  autoRestoreStockOnCancel: true,
+  autoRestoreStockOnReturn: false
+};
+async function getOrInitStoreSettings() {
+  try {
+    const [row] = await db.select().from(storeSettings).where(eq5(storeSettings.key, "default")).limit(1);
+    if (row) return { ...DEFAULT_STORE_OPERATIONAL_SETTINGS, ...row.config || {} };
+    const [inserted] = await db.insert(storeSettings).values({ key: "default", config: DEFAULT_STORE_OPERATIONAL_SETTINGS }).onConflictDoNothing({ target: storeSettings.key }).returning();
+    return inserted ? { ...DEFAULT_STORE_OPERATIONAL_SETTINGS, ...inserted.config || {} } : DEFAULT_STORE_OPERATIONAL_SETTINGS;
+  } catch {
+    return DEFAULT_STORE_OPERATIONAL_SETTINGS;
+  }
+}
+async function getOrInitShippingRules() {
+  const existing = await db.select().from(shippingRules).orderBy(asc2(shippingRules.sortOrder), asc2(shippingRules.id));
+  if (existing.length > 0) return existing;
+  const defaults = [
+    {
+      nameFa: "\u067E\u0633\u062A \u067E\u06CC\u0634\u062A\u0627\u0632 \u0633\u0631\u0627\u0633\u0631\u06CC",
+      nameEn: "Nationwide Pishtaz Post",
+      methodCode: "pishtaz",
+      province: "",
+      city: "",
+      baseFeeIrr: 65e3,
+      perKgFeeIrr: 25e3,
+      freeThresholdIrr: 2e6,
+      estimatedDaysFa: "\u06F2 \u062A\u0627 \u06F4 \u0631\u0648\u0632 \u06A9\u0627\u0631\u06CC",
+      estimatedDaysEn: "2-4 business days",
+      isActive: true,
+      isDefault: true,
+      sortOrder: 1
+    },
+    {
+      nameFa: "\u067E\u0633\u062A \u0648\u06CC\u0698\u0647",
+      nameEn: "Special Express Post",
+      methodCode: "special",
+      province: "",
+      city: "",
+      baseFeeIrr: 95e3,
+      perKgFeeIrr: 35e3,
+      freeThresholdIrr: 0,
+      estimatedDaysFa: "\u06F1 \u062A\u0627 \u06F2 \u0631\u0648\u0632 \u06A9\u0627\u0631\u06CC",
+      estimatedDaysEn: "1-2 business days",
+      isActive: true,
+      isDefault: true,
+      sortOrder: 2
+    },
+    {
+      nameFa: "\u062A\u06CC\u067E\u0627\u06A9\u0633",
+      nameEn: "Tipax Courier",
+      methodCode: "tipax",
+      province: "",
+      city: "",
+      baseFeeIrr: 11e4,
+      perKgFeeIrr: 4e4,
+      freeThresholdIrr: 0,
+      estimatedDaysFa: "\u06F1 \u062A\u0627 \u06F3 \u0631\u0648\u0632 \u06A9\u0627\u0631\u06CC",
+      estimatedDaysEn: "1-3 business days",
+      isActive: true,
+      isDefault: true,
+      sortOrder: 3
+    },
+    {
+      nameFa: "\u067E\u06CC\u06A9 \u0634\u0647\u0631\u06CC",
+      nameEn: "Same-Day City Courier",
+      methodCode: "express_city",
+      province: "",
+      city: "",
+      baseFeeIrr: 85e3,
+      perKgFeeIrr: 0,
+      freeThresholdIrr: 25e5,
+      estimatedDaysFa: "\u0647\u0645\u0627\u0646 \u0631\u0648\u0632 \u06A9\u0627\u0631\u06CC",
+      estimatedDaysEn: "Same business day",
+      isActive: true,
+      isDefault: true,
+      sortOrder: 4
+    }
+  ];
+  await db.insert(shippingRules).values(defaults);
+  return db.select().from(shippingRules).orderBy(asc2(shippingRules.sortOrder), asc2(shippingRules.id));
+}
+app.get("/api/shipping/options", async (_req, res) => {
+  try {
+    const [rules, settings] = await Promise.all([getOrInitShippingRules(), getOrInitStoreSettings()]);
+    const enabledMethods = SHIPPING_METHODS.filter((m) => settings.activeShippingMethods.includes(m.code));
+    res.json({ methods: enabledMethods, rules: rules.filter((r) => r.isActive) });
+  } catch (error) {
+    console.error("Shipping options error:", error);
+    res.status(500).json({ error: "Failed to load shipping options" });
+  }
+});
+app.post("/api/shipping/quote", optionalAuth, async (req, res) => {
+  const parsed = z.object({
+    province: z.string().max(80).optional().default(""),
+    city: z.string().max(80).optional().default(""),
+    methodCode: z.string().max(40).optional(),
+    subtotalIrr: z.number().min(0).optional(),
+    totalWeightGrams: z.number().min(0).optional()
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Invalid shipping quote request" });
+  try {
+    const [rules, settings, storefront] = await Promise.all([
+      getOrInitShippingRules(),
+      getOrInitStoreSettings(),
+      getOrInitStorefrontConfig()
+    ]);
+    let subtotalIrr = parsed.data.subtotalIrr ?? 0;
+    let totalWeightGrams = parsed.data.totalWeightGrams ?? 0;
+    if (req.dbUser && (parsed.data.subtotalIrr === void 0 || parsed.data.totalWeightGrams === void 0)) {
+      const cartRows = await db.select({ item: cartItems, product: products }).from(cartItems).innerJoin(products, eq5(cartItems.productId, products.id)).where(eq5(cartItems.userId, req.dbUser.id));
+      if (cartRows.length > 0) {
+        if (parsed.data.subtotalIrr === void 0) {
+          subtotalIrr = cartRows.reduce((sum, r) => {
+            const vp = resolveVariantPricing(r.product, r.item.variantLabel);
+            const disc = applyProductDiscount(vp.unitPriceUsd, vp.unitPriceIrr, r.product.discountPercent);
+            return sum + disc.finalIrr * r.item.quantity;
+          }, 0);
+        }
+        if (parsed.data.totalWeightGrams === void 0) {
+          totalWeightGrams = cartRows.reduce(
+            (sum, r) => sum + Math.max(50, r.product.weightGrams || 150) * r.item.quantity,
+            0
+          );
+        }
+      }
+    }
+    const activeCodes = settings.activeShippingMethods.length > 0 ? settings.activeShippingMethods : ["pishtaz"];
+    const quotes = activeCodes.map(
+      (code) => calculateShippingQuote({
+        rules,
+        province: parsed.data.province,
+        city: parsed.data.city,
+        methodCode: code,
+        subtotalIrr,
+        totalWeightGrams,
+        fallbackFeeIrr: storefront.filterConfig.shippingFeeIrr ?? 65e3,
+        fallbackFreeThresholdIrr: storefront.filterConfig.freeShippingThresholdIrr ?? 0
+      })
+    );
+    const selected = parsed.data.methodCode ? quotes.find((q) => q.methodCode === parsed.data.methodCode) || quotes[0] : quotes[0];
+    res.json({ selected, quotes, subtotalIrr, totalWeightGrams });
+  } catch (error) {
+    console.error("Shipping quote error:", error);
+    res.status(500).json({ error: "Failed to calculate shipping quote" });
+  }
+});
+app.get("/api/orders/:id/history", requireAuth, async (req, res) => {
+  const orderId = Number(req.params.id);
+  if (!Number.isInteger(orderId) || orderId <= 0) return res.status(400).json({ error: "Invalid order ID" });
+  try {
+    const [order] = await db.select({ id: orders.id, userId: orders.userId }).from(orders).where(eq5(orders.id, orderId)).limit(1);
+    if (!order || order.userId !== req.dbUser.id && req.dbUser.role !== "admin") {
+      return res.status(404).json({ error: "Order not found" });
+    }
+    const rows = await db.select().from(orderStatusHistory).where(eq5(orderStatusHistory.orderId, orderId)).orderBy(asc2(orderStatusHistory.createdAt));
+    res.json(rows);
+  } catch (error) {
+    console.error("Order history fetch error:", error);
+    res.status(500).json({ error: "Failed to load order history" });
+  }
+});
+app.get("/api/admin/orders/:id/history", requireAdmin, async (req, res) => {
+  const orderId = Number(req.params.id);
+  if (!Number.isInteger(orderId) || orderId <= 0) return res.status(400).json({ error: "Invalid order ID" });
+  try {
+    const rows = await db.select().from(orderStatusHistory).where(eq5(orderStatusHistory.orderId, orderId)).orderBy(desc(orderStatusHistory.createdAt));
+    res.json(rows);
+  } catch (error) {
+    console.error("Admin order history error:", error);
+    res.status(500).json({ error: "Failed to load order history" });
+  }
+});
+app.get("/api/admin/store-settings", requireAdmin, async (_req, res) => {
+  try {
+    const config = await getOrInitStoreSettings();
+    res.json({ config, smsConfigured: isKavenegarConfigured(), carriers: getCarrierStatuses() });
+  } catch (error) {
+    console.error("Get store settings error:", error);
+    res.status(500).json({ error: "Failed to load store settings" });
+  }
+});
+app.put("/api/admin/store-settings", requireAdmin, async (req, res) => {
+  const parsed = z.object({
+    adminSmsEnabled: z.boolean().optional(),
+    adminSmsPhone: z.string().max(24).optional(),
+    defaultPackagingCostIrr: z.number().int().min(0).max(5e7).optional(),
+    defaultActualShippingShareIrr: z.number().int().min(0).max(5e7).optional(),
+    activeShippingMethods: z.array(z.string().max(40)).min(1).max(10).optional(),
+    postalCarrierDefault: z.enum(["iran_post", "tipax", "manual"]).optional(),
+    autoRestoreStockOnCancel: z.boolean().optional(),
+    autoRestoreStockOnReturn: z.boolean().optional()
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Invalid settings payload" });
+  try {
+    const current = await getOrInitStoreSettings();
+    const nextConfig = {
+      ...current,
+      ...parsed.data,
+      adminSmsPhone: parsed.data.adminSmsPhone !== void 0 ? toEnglishDigits(parsed.data.adminSmsPhone).trim() : current.adminSmsPhone
+    };
+    const [existing] = await db.select().from(storeSettings).where(eq5(storeSettings.key, "default")).limit(1);
+    if (existing) {
+      await db.update(storeSettings).set({ config: nextConfig, updatedByUserId: req.dbUser?.id ?? null, updatedAt: /* @__PURE__ */ new Date() }).where(eq5(storeSettings.id, existing.id));
+    } else {
+      await db.insert(storeSettings).values({ key: "default", config: nextConfig, updatedByUserId: req.dbUser?.id ?? null });
+    }
+    res.json({ config: nextConfig });
+  } catch (error) {
+    console.error("Update store settings error:", error);
+    res.status(500).json({ error: "Failed to save store settings" });
+  }
+});
+var shippingRuleSchema = z.object({
+  nameFa: z.string().trim().min(2).max(120),
+  nameEn: z.string().trim().min(1).max(120).optional().default(""),
+  methodCode: z.string().trim().min(2).max(40).default("pishtaz"),
+  province: z.string().trim().max(80).optional().default(""),
+  city: z.string().trim().max(80).optional().default(""),
+  baseFeeIrr: z.number().int().min(0).max(5e7),
+  perKgFeeIrr: z.number().int().min(0).max(5e7).default(0),
+  freeThresholdIrr: z.number().int().min(0).max(5e8).default(0),
+  estimatedDaysFa: z.string().trim().max(80).default("\u06F2 \u062A\u0627 \u06F4 \u0631\u0648\u0632 \u06A9\u0627\u0631\u06CC"),
+  estimatedDaysEn: z.string().trim().max(80).default("2-4 business days"),
+  isActive: z.boolean().default(true),
+  isDefault: z.boolean().default(false),
+  sortOrder: z.number().int().min(0).max(999).default(10)
+});
+app.get("/api/admin/shipping-rules", requireAdmin, async (_req, res) => {
+  try {
+    const rows = await getOrInitShippingRules();
+    res.json(rows);
+  } catch (error) {
+    console.error("Admin shipping rules fetch error:", error);
+    res.status(500).json({ error: "Failed to load shipping rules" });
+  }
+});
+app.post("/api/admin/shipping-rules", requireAdmin, async (req, res) => {
+  const parsed = shippingRuleSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Invalid shipping rule" });
+  try {
+    const [created] = await db.insert(shippingRules).values({ ...parsed.data, nameEn: parsed.data.nameEn || parsed.data.nameFa }).returning();
+    res.json(created);
+  } catch (error) {
+    console.error("Create shipping rule error:", error);
+    res.status(500).json({ error: "Failed to create shipping rule" });
+  }
+});
+app.patch("/api/admin/shipping-rules/:id", requireAdmin, async (req, res) => {
+  const id = Number(req.params.id);
+  const parsed = shippingRuleSchema.partial().safeParse(req.body);
+  if (!Number.isInteger(id) || !parsed.success) return res.status(400).json({ error: "Invalid shipping rule update" });
+  try {
+    const [updated] = await db.update(shippingRules).set(parsed.data).where(eq5(shippingRules.id, id)).returning();
+    if (!updated) return res.status(404).json({ error: "Shipping rule not found" });
+    res.json(updated);
+  } catch (error) {
+    console.error("Update shipping rule error:", error);
+    res.status(500).json({ error: "Failed to update shipping rule" });
+  }
+});
+app.delete("/api/admin/shipping-rules/:id", requireAdmin, async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: "Invalid shipping rule ID" });
+  try {
+    await db.delete(shippingRules).where(eq5(shippingRules.id, id));
+    res.json({ deleted: true });
+  } catch (error) {
+    console.error("Delete shipping rule error:", error);
+    res.status(500).json({ error: "Failed to delete shipping rule" });
+  }
+});
+app.get("/api/admin/carriers/status", requireAdmin, async (_req, res) => {
+  res.json({ carriers: getCarrierStatuses() });
+});
+app.post("/api/admin/orders/:id/carrier/submit", requireAdmin, async (req, res) => {
+  const id = Number(req.params.id);
+  const parsed = z.object({
+    provider: z.enum(["iran_post", "tipax", "manual"]),
+    manualTrackingCode: z.string().trim().max(64).optional()
+  }).safeParse(req.body);
+  if (!Number.isInteger(id) || !parsed.success) return res.status(400).json({ error: "Invalid carrier request" });
+  try {
+    const [order] = await db.select().from(orders).where(eq5(orders.id, id)).limit(1);
+    if (!order) return res.status(404).json({ error: "Order not found" });
+    const storefront = await getOrInitStorefrontConfig();
+    const sender = normalizeAdminSenderInfo(storefront.filterConfig.senderInfo);
+    const result = await submitShipmentToCarrier({
+      provider: parsed.data.provider,
+      orderNumber: order.orderNumber,
+      senderName: sender.fullName || "Cafe Beauty",
+      senderPhone: sender.phone || "",
+      senderAddress: sender.address || "",
+      senderPostalCode: sender.postalCode || "",
+      recipientName: order.shippingDetails?.fullName || "",
+      recipientPhone: order.shippingDetails?.phone || "",
+      recipientProvince: order.province || order.shippingDetails?.province || "",
+      recipientCity: order.shippingDetails?.city || "",
+      recipientAddress: order.shippingDetails?.address || "",
+      recipientPostalCode: order.shippingDetails?.postalCode || "",
+      weightGrams: order.totalWeightGrams || 300,
+      declaredValueIrr: order.totalIrr || 0,
+      manualTrackingCode: parsed.data.manualTrackingCode
+    });
+    if (result.ok && result.trackingCode) {
+      const nextStatus = result.suggestedOrderStatus && canTransitionOrderStatus(order.status, result.suggestedOrderStatus) ? result.suggestedOrderStatus : order.status;
+      const nextTimestamps = { ...order.shippingDetails?.stageTimestamps || {} };
+      if (nextStatus !== order.status) nextTimestamps[nextStatus] = (/* @__PURE__ */ new Date()).toISOString();
+      await db.update(orders).set({
+        carrierProvider: result.provider,
+        carrierTrackingCode: result.trackingCode,
+        carrierStatus: result.carrierStatus,
+        carrierLastSyncedAt: /* @__PURE__ */ new Date(),
+        status: nextStatus,
+        shippingDetails: {
+          ...order.shippingDetails,
+          trackingCode: result.trackingCode,
+          stageTimestamps: nextTimestamps
+        }
+      }).where(eq5(orders.id, order.id));
+      if (nextStatus !== order.status) {
+        await db.insert(orderStatusHistory).values({
+          orderId: order.id,
+          fromStatus: order.status,
+          toStatus: nextStatus,
+          changedByUserId: req.dbUser?.id ?? null,
+          actorRole: "admin",
+          note: `\u062B\u0628\u062A \u0645\u0631\u0633\u0648\u0644\u0647 \u0628\u0627 \u06A9\u062F \u0631\u0647\u06AF\u06CC\u0631\u06CC ${result.trackingCode} (${result.provider})`,
+          smsTriggered: true
+        });
+      }
+      void enqueueCustomerOrderSms({
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        phone: order.shippingDetails?.phone,
+        eventType: "tracking_code",
+        trackingCode: result.trackingCode,
+        dedupeSuffix: result.trackingCode
+      });
+    }
+    res.json(result);
+  } catch (error) {
+    console.error("Carrier submit error:", error);
+    res.status(500).json({ error: "Failed to submit shipment to carrier" });
+  }
+});
+app.post("/api/admin/orders/:id/carrier/sync", requireAdmin, async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: "Invalid order ID" });
+  try {
+    const [order] = await db.select().from(orders).where(eq5(orders.id, id)).limit(1);
+    if (!order) return res.status(404).json({ error: "Order not found" });
+    const trackingCode = order.carrierTrackingCode || order.shippingDetails?.trackingCode || "";
+    const provider = ["iran_post", "tipax", "manual"].includes(order.carrierProvider) ? order.carrierProvider : "manual";
+    const result = await syncShipmentStatusFromCarrier({ provider, trackingCode });
+    if (result.ok) {
+      const nextStatus = result.mappedOrderStatus && canTransitionOrderStatus(order.status, result.mappedOrderStatus) ? result.mappedOrderStatus : order.status;
+      const nextTimestamps = { ...order.shippingDetails?.stageTimestamps || {} };
+      if (nextStatus !== order.status) nextTimestamps[nextStatus] = (/* @__PURE__ */ new Date()).toISOString();
+      await db.update(orders).set({
+        carrierStatus: result.carrierStatus,
+        carrierLastSyncedAt: /* @__PURE__ */ new Date(),
+        status: nextStatus,
+        shippingDetails: { ...order.shippingDetails, stageTimestamps: nextTimestamps }
+      }).where(eq5(orders.id, order.id));
+      if (nextStatus !== order.status) {
+        await db.insert(orderStatusHistory).values({
+          orderId: order.id,
+          fromStatus: order.status,
+          toStatus: nextStatus,
+          changedByUserId: req.dbUser?.id ?? null,
+          actorRole: "system",
+          note: `\u0647\u0645\u06AF\u0627\u0645\u200C\u0633\u0627\u0632\u06CC \u062E\u0648\u062F\u06A9\u0627\u0631 \u0648\u0636\u0639\u06CC\u062A \u0627\u0632 ${provider}: ${result.carrierStatus}`,
+          smsTriggered: true
+        });
+        void enqueueCustomerOrderSms({
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          phone: order.shippingDetails?.phone,
+          eventType: "status_change",
+          status: nextStatus,
+          trackingCode,
+          dedupeSuffix: `${nextStatus}:sync`
+        });
+      }
+    }
+    res.json(result);
+  } catch (error) {
+    console.error("Carrier sync error:", error);
+    res.status(500).json({ error: "Failed to sync shipment status" });
+  }
+});
+app.get("/api/admin/inventory/alerts", requireAdmin, async (_req, res) => {
+  try {
+    const allProds = await db.select().from(products).orderBy(asc2(products.stock), asc2(products.id));
+    const active = allProds.filter((p) => p.status === "active");
+    const outOfStock = active.filter((p) => p.stock <= 0);
+    const lowStock = active.filter((p) => p.stock > 0 && p.stock <= (p.lowStockThreshold ?? 5));
+    const recentMovements = await db.select().from(inventoryMovements).orderBy(desc(inventoryMovements.createdAt)).limit(40);
+    res.json({
+      outOfStockCount: outOfStock.length,
+      lowStockCount: lowStock.length,
+      outOfStock,
+      lowStock,
+      recentMovements
+    });
+  } catch (error) {
+    console.error("Inventory alerts error:", error);
+    res.status(500).json({ error: "Failed to load inventory alerts" });
+  }
+});
+app.get("/api/admin/inventory/movements", requireAdmin, async (req, res) => {
+  const productId = req.query.productId ? Number(req.query.productId) : null;
+  try {
+    const rows = productId && Number.isInteger(productId) ? await db.select().from(inventoryMovements).where(eq5(inventoryMovements.productId, productId)).orderBy(desc(inventoryMovements.createdAt)).limit(100) : await db.select().from(inventoryMovements).orderBy(desc(inventoryMovements.createdAt)).limit(100);
+    res.json(rows);
+  } catch (error) {
+    console.error("Inventory movements error:", error);
+    res.status(500).json({ error: "Failed to load inventory movements" });
+  }
+});
+app.post("/api/admin/inventory/adjust", requireAdmin, async (req, res) => {
+  const parsed = z.object({
+    productId: z.number().int().positive(),
+    delta: z.number().int().min(-1e4).max(1e4),
+    reason: z.string().trim().min(2).max(240)
+  }).safeParse(req.body);
+  if (!parsed.success || parsed.data.delta === 0) {
+    return res.status(400).json({ error: "Invalid stock adjustment" });
+  }
+  try {
+    const updated = await db.transaction(async (trx) => {
+      const [prod] = await trx.select().from(products).where(eq5(products.id, parsed.data.productId)).limit(1);
+      if (!prod) return null;
+      const nextStock = Math.max(0, prod.stock + parsed.data.delta);
+      const nextVariants = prod.variants.length > 0 ? prod.variants.map((v, i) => i === 0 ? { ...v, stock: nextStock } : v) : prod.variants;
+      const [row] = await trx.update(products).set({ stock: nextStock, isAvailable: nextStock > 0, variants: nextVariants }).where(eq5(products.id, prod.id)).returning();
+      await trx.insert(inventoryMovements).values({
+        productId: prod.id,
+        orderId: null,
+        movementType: "manual_adjust",
+        delta: nextStock - prod.stock,
+        stockBefore: prod.stock,
+        stockAfter: nextStock,
+        reason: parsed.data.reason,
+        actorUserId: req.dbUser?.id ?? null
+      });
+      return row;
+    });
+    if (!updated) return res.status(404).json({ error: "Product not found" });
+    invalidateCatalogCaches();
+    res.json(updated);
+  } catch (error) {
+    console.error("Inventory adjust error:", error);
+    res.status(500).json({ error: "Failed to adjust inventory" });
+  }
+});
+app.get("/api/admin/analytics/profit", requireAdmin, async (req, res) => {
+  const rawPeriod = String(req.query.period || "monthly");
+  const period = ["daily", "weekly", "monthly", "yearly"].includes(rawPeriod) ? rawPeriod : "monthly";
+  try {
+    const [allOrders, allSnapshots] = await Promise.all([
+      db.select().from(orders).orderBy(desc(orders.createdAt)),
+      db.select().from(orderFinancialSnapshots)
+    ]);
+    const report = computeProfitReport({
+      period,
+      orders: allOrders,
+      snapshots: allSnapshots
+    });
+    res.json(report);
+  } catch (error) {
+    console.error("Profit analytics error:", error);
+    res.status(500).json({ error: "Failed to compute profit report" });
+  }
+});
+app.get("/api/admin/analytics/products", requireAdmin, async (req, res) => {
+  const rawPeriod = String(req.query.period || "monthly");
+  const period = ["daily", "weekly", "monthly", "yearly"].includes(rawPeriod) ? rawPeriod : "monthly";
+  try {
+    const [catalog, allOrders, allSnapshots] = await Promise.all([
+      db.select({
+        id: products.id,
+        nameFa: products.nameFa,
+        nameEn: products.nameEn,
+        category: products.category,
+        stock: products.stock,
+        status: products.status
+      }).from(products),
+      db.select().from(orders),
+      db.select().from(orderFinancialSnapshots)
+    ]);
+    res.json(
+      computeProductSalesAnalytics({
+        period,
+        catalog,
+        orders: allOrders,
+        snapshots: allSnapshots
+      })
+    );
+  } catch (error) {
+    console.error("Product analytics error:", error);
+    res.status(500).json({ error: "Failed to compute product sales analytics" });
+  }
+});
+app.get("/api/admin/sms-logs", requireAdmin, async (_req, res) => {
+  try {
+    const rows = await db.select().from(smsDeliveryLogs).orderBy(desc(smsDeliveryLogs.createdAt)).limit(80);
+    res.json({ logs: rows, smsConfigured: isKavenegarConfigured() });
+  } catch (error) {
+    console.error("SMS logs fetch error:", error);
+    res.status(500).json({ error: "Failed to load SMS delivery logs" });
+  }
+});
+app.post("/api/admin/sms-logs/:id/retry", requireAdmin, async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: "Invalid SMS log ID" });
+  try {
+    await db.update(smsDeliveryLogs).set({ status: "pending", nextRetryAt: null }).where(eq5(smsDeliveryLogs.id, id));
+    const outcome = await attemptSendSmsLog(id);
+    const [updated] = await db.select().from(smsDeliveryLogs).where(eq5(smsDeliveryLogs.id, id)).limit(1);
+    res.json({ outcome, log: updated });
+  } catch (error) {
+    console.error("SMS retry error:", error);
+    res.status(500).json({ error: "Failed to retry SMS" });
+  }
+});
+app.get("/api/refill", requireAuth, async (req, res) => {
+  try {
+    const userId = req.dbUser.id;
+    const rows = await db.select({ tracker: refillTrackers, product: products }).from(refillTrackers).innerJoin(products, eq5(refillTrackers.productId, products.id)).where(and3(eq5(refillTrackers.userId, userId), eq5(refillTrackers.isActive, true))).orderBy(desc(refillTrackers.updatedAt));
+    const enriched = rows.map(({ tracker, product }) => {
+      const estimate = calculateSmartRefill({
+        volumeMl: tracker.volumeMl || product.volumeMl || 50,
+        firstUsedDate: tracker.firstUsedDate,
+        usesPerDay: tracker.usesPerDay,
+        doseMlPerUse: Number(tracker.doseMlPerUse) || 1,
+        notifyBeforeDays: tracker.notifyBeforeDays
+      });
+      return {
+        ...tracker,
+        product: {
+          id: product.id,
+          nameFa: product.nameFa,
+          nameEn: product.nameEn,
+          imageUrl: product.imageUrl,
+          priceIrr: product.priceIrr,
+          stock: product.stock,
+          isAvailable: product.isAvailable,
+          volumeMl: product.volumeMl
+        },
+        estimate
+      };
+    });
+    res.json(enriched);
+  } catch (error) {
+    console.error("Refill list error:", error);
+    res.status(500).json({ error: "Failed to load refill trackers" });
+  }
+});
+app.post("/api/refill", requireAuth, async (req, res) => {
+  const parsed = z.object({
+    productId: z.number().int().positive(),
+    volumeMl: z.number().int().min(1).max(5e3).optional(),
+    firstUsedDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    usesPerDay: z.number().int().min(1).max(10).default(1),
+    doseMlPerUse: z.number().min(0.05).max(100).default(1),
+    notifyBeforeDays: z.number().int().min(1).max(60).default(7),
+    notes: z.string().max(300).optional().default("")
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "\u0627\u0637\u0644\u0627\u0639\u0627\u062A \u067E\u06CC\u06AF\u06CC\u0631\u06CC \u0627\u062A\u0645\u0627\u0645 \u0645\u062D\u0635\u0648\u0644 \u0645\u0639\u062A\u0628\u0631 \u0646\u06CC\u0633\u062A." });
+  try {
+    const userId = req.dbUser.id;
+    const [prod] = await db.select().from(products).where(eq5(products.id, parsed.data.productId)).limit(1);
+    if (!prod) return res.status(404).json({ error: "Product not found" });
+    const vol = parsed.data.volumeMl || prod.volumeMl || 50;
+    const [existing] = await db.select().from(refillTrackers).where(and3(eq5(refillTrackers.userId, userId), eq5(refillTrackers.productId, prod.id))).limit(1);
+    let row;
+    if (existing) {
+      [row] = await db.update(refillTrackers).set({
+        volumeMl: vol,
+        firstUsedDate: parsed.data.firstUsedDate,
+        usesPerDay: parsed.data.usesPerDay,
+        doseMlPerUse: String(parsed.data.doseMlPerUse),
+        notifyBeforeDays: parsed.data.notifyBeforeDays,
+        notes: parsed.data.notes,
+        isActive: true,
+        updatedAt: /* @__PURE__ */ new Date()
+      }).where(eq5(refillTrackers.id, existing.id)).returning();
+    } else {
+      [row] = await db.insert(refillTrackers).values({
+        userId,
+        productId: prod.id,
+        volumeMl: vol,
+        firstUsedDate: parsed.data.firstUsedDate,
+        usesPerDay: parsed.data.usesPerDay,
+        doseMlPerUse: String(parsed.data.doseMlPerUse),
+        notifyBeforeDays: parsed.data.notifyBeforeDays,
+        notes: parsed.data.notes,
+        isActive: true
+      }).returning();
+    }
+    const estimate = calculateSmartRefill({
+      volumeMl: row.volumeMl,
+      firstUsedDate: row.firstUsedDate,
+      usesPerDay: row.usesPerDay,
+      doseMlPerUse: Number(row.doseMlPerUse) || 1,
+      notifyBeforeDays: row.notifyBeforeDays
+    });
+    res.json({ ...row, estimate });
+  } catch (error) {
+    console.error("Refill save error:", error);
+    res.status(500).json({ error: "Failed to save refill tracker" });
+  }
+});
+app.patch("/api/refill/:id", requireAuth, async (req, res) => {
+  const id = Number(req.params.id);
+  const parsed = z.object({
+    volumeMl: z.number().int().min(1).max(5e3).optional(),
+    firstUsedDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    usesPerDay: z.number().int().min(1).max(10).optional(),
+    doseMlPerUse: z.number().min(0.05).max(100).optional(),
+    notifyBeforeDays: z.number().int().min(1).max(60).optional(),
+    notes: z.string().max(300).optional(),
+    isActive: z.boolean().optional()
+  }).safeParse(req.body);
+  if (!Number.isInteger(id) || !parsed.success) return res.status(400).json({ error: "Invalid refill update" });
+  try {
+    const patch = { updatedAt: /* @__PURE__ */ new Date() };
+    if (parsed.data.volumeMl !== void 0) patch.volumeMl = parsed.data.volumeMl;
+    if (parsed.data.firstUsedDate !== void 0) patch.firstUsedDate = parsed.data.firstUsedDate;
+    if (parsed.data.usesPerDay !== void 0) patch.usesPerDay = parsed.data.usesPerDay;
+    if (parsed.data.doseMlPerUse !== void 0) patch.doseMlPerUse = String(parsed.data.doseMlPerUse);
+    if (parsed.data.notifyBeforeDays !== void 0) patch.notifyBeforeDays = parsed.data.notifyBeforeDays;
+    if (parsed.data.notes !== void 0) patch.notes = parsed.data.notes;
+    if (parsed.data.isActive !== void 0) patch.isActive = parsed.data.isActive;
+    const [updated] = await db.update(refillTrackers).set(patch).where(and3(eq5(refillTrackers.id, id), eq5(refillTrackers.userId, req.dbUser.id))).returning();
+    if (!updated) return res.status(404).json({ error: "Refill tracker not found" });
+    const estimate = calculateSmartRefill({
+      volumeMl: updated.volumeMl,
+      firstUsedDate: updated.firstUsedDate,
+      usesPerDay: updated.usesPerDay,
+      doseMlPerUse: Number(updated.doseMlPerUse) || 1,
+      notifyBeforeDays: updated.notifyBeforeDays
+    });
+    res.json({ ...updated, estimate });
+  } catch (error) {
+    console.error("Refill update error:", error);
+    res.status(500).json({ error: "Failed to update refill tracker" });
+  }
+});
+app.delete("/api/refill/:id", requireAuth, async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return res.status(400).json({ error: "Invalid refill ID" });
+  try {
+    await db.delete(refillTrackers).where(and3(eq5(refillTrackers.id, id), eq5(refillTrackers.userId, req.dbUser.id)));
+    res.json({ deleted: true });
+  } catch (error) {
+    console.error("Refill delete error:", error);
+    res.status(500).json({ error: "Failed to delete refill tracker" });
+  }
+});
+app.post("/api/routines/optimize", requireAuth, async (req, res) => {
+  const parsed = z.object({
+    currentProductIds: z.array(z.number().int().positive()).max(30).optional().default([]),
+    ownedProductIds: z.array(z.number().int().positive()).max(30).optional().default([]),
+    satisfaction: z.number().int().min(1).max(5).default(3),
+    dryness: z.boolean().default(false),
+    oiliness: z.boolean().default(false),
+    redness: z.boolean().default(false),
+    sensitivity: z.boolean().default(false),
+    irritation: z.boolean().default(false),
+    severeReaction: z.boolean().default(false),
+    weeksOnRoutine: z.number().int().min(0).max(520).default(2),
+    notes: z.string().max(600).optional()
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "\u0627\u0637\u0644\u0627\u0639\u0627\u062A \u0628\u0647\u06CC\u0646\u0647\u200C\u0633\u0627\u0632\u06CC \u0631\u0648\u062A\u06CC\u0646 \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0633\u062A." });
+  try {
+    const userId = req.dbUser.id;
+    const [[profileRow], catalogRows, userOrders, activeRoutines] = await Promise.all([
+      db.select().from(skinProfiles).where(eq5(skinProfiles.userId, userId)).limit(1),
+      db.select().from(products),
+      db.select({ items: orders.items, paymentStatus: orders.paymentStatus }).from(orders).where(and3(eq5(orders.userId, userId), eq5(orders.paymentStatus, "paid"))),
+      db.select({ id: routines.id }).from(routines).where(and3(eq5(routines.userId, userId), eq5(routines.isActive, true))).limit(1)
+    ]);
+    let routineProdIds = [];
+    if (activeRoutines[0]?.id) {
+      const steps = await db.select({ productId: routineSteps.productId }).from(routineSteps).where(eq5(routineSteps.routineId, activeRoutines[0].id));
+      routineProdIds = steps.map((s) => s.productId);
+    }
+    const purchasedIds = userOrders.flatMap((o) => (o.items || []).map((it) => it.productId));
+    const result = optimizeRoutineDeterministically(
+      {
+        profile: profileRow || null,
+        currentProductIds: parsed.data.currentProductIds.length > 0 ? parsed.data.currentProductIds : routineProdIds,
+        ownedProductIds: [.../* @__PURE__ */ new Set([...parsed.data.ownedProductIds, ...purchasedIds])],
+        satisfaction: parsed.data.satisfaction,
+        dryness: parsed.data.dryness,
+        oiliness: parsed.data.oiliness,
+        redness: parsed.data.redness,
+        sensitivity: parsed.data.sensitivity,
+        irritation: parsed.data.irritation,
+        severeReaction: parsed.data.severeReaction,
+        weeksOnRoutine: parsed.data.weeksOnRoutine,
+        notes: parsed.data.notes
+      },
+      catalogRows
+    );
+    res.json(result);
+  } catch (error) {
+    console.error("Routine optimize error:", error);
+    res.status(500).json({ error: "Failed to optimize routine" });
+  }
+});
+app.post("/api/products/smart-find", optionalAuth, async (req, res) => {
+  const parsed = z.object({
+    skinType: z.string().max(40).optional(),
+    concerns: z.array(z.string().max(60)).max(20).optional(),
+    goals: z.array(z.string().max(60)).max(20).optional(),
+    budgetMaxIrr: z.number().min(0).max(5e8).optional(),
+    allergies: z.array(z.string().max(80)).max(20).optional(),
+    desiredIngredients: z.array(z.string().max(80)).max(20).optional(),
+    avoidedIngredients: z.array(z.string().max(80)).max(20).optional(),
+    preferredCategories: z.array(z.string().max(60)).max(15).optional(),
+    currentProductIds: z.array(z.number().int().positive()).max(30).optional(),
+    isPregnant: z.boolean().optional(),
+    isBreastfeeding: z.boolean().optional(),
+    sensitivityLevel: z.string().max(30).optional(),
+    limit: z.number().int().min(1).max(20).optional()
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "\u0627\u0637\u0644\u0627\u0639\u0627\u062A \u0641\u06CC\u0644\u062A\u0631 \u0645\u062D\u0635\u0648\u0644\u200C\u06CC\u0627\u0628 \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0633\u062A." });
+  try {
+    const catalogRows = await db.select().from(products);
+    const result = findSmartProducts(parsed.data, catalogRows);
+    res.json(result);
+  } catch (error) {
+    console.error("Smart product finder error:", error);
+    res.status(500).json({ error: "Failed to find matching products" });
   }
 });
 app.use("/api", (_req, res) => {
@@ -10022,6 +12500,7 @@ async function runMaintenanceCleanup() {
     }
     await db.delete(assessments).where(lt(assessments.expiresAt, now));
     await db.delete(otpCodes).where(lt(otpCodes.expiresAt, new Date(now.getTime() - 24 * 60 * 6e4)));
+    await retryDueSmsLogs(20);
   } catch (err) {
     console.warn("Scheduled maintenance cleanup notice:", err instanceof Error ? err.message : err);
   }
@@ -10042,7 +12521,7 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path2.resolve(__dirname, "dist");
+    const distPath = path2.resolve(APP_ROOT, "dist");
     const staticGzipCache = /* @__PURE__ */ new Map();
     const compressibleMimeMap = {
       ".js": "application/javascript; charset=utf-8",
@@ -10080,6 +12559,10 @@ async function startServer() {
             contentType,
             mtimeMs: stat.mtimeMs
           };
+          if (staticGzipCache.size >= 150) {
+            const oldestKey = staticGzipCache.keys().next().value;
+            if (oldestKey !== void 0) staticGzipCache.delete(oldestKey);
+          }
           staticGzipCache.set(absPath, entry);
         }
         const isImmutable = urlPath.startsWith("/assets/");
